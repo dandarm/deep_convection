@@ -17,6 +17,7 @@ from .cloud_probe import atomic_torch, state_digest
 from .file_lock import exclusive_file_lock
 from .rdt.storage import atomic_json
 from .ssl_distributed import capture_rng, restore_rng
+from .subpatch_probe import SubPatchThreeHeadProbe
 from .ssl_masking import make_ssl_mask
 from .three_head_data import CLASS_NAMES, sample_weights, validate_manifest_acceptance
 from .three_head_model import (ThreeHeadProbe, make_encoder, probe_loss, class_weights,
@@ -55,14 +56,16 @@ def feature_cache(model, dataset, manifest, output, device, precision, batch_siz
     """One encoder pass per immutable cache; identity checks read metadata only."""
     if model.encoder_mode != 'frozen':
         raise ValueError('Feature caching requires a frozen encoder')
+    cfg = model.encoder.config
     digest = state_digest(model.encoder)
     identity = dict(encoder_sha256=digest, statistics=manifest['statistics'],
         manifest_sha256=hashlib.sha256((Path(dataset)/'manifest.json').read_bytes()).hexdigest(),
-        frames=16, levels=[3,6,9,12], dtype='float16', precision=precision)
+        frames=cfg.num_frames, levels=[3,6,9,12], dtype='float16', precision=precision)
     key = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()[:20]
     folder = Path(output) / 'feature_cache' / key
     folder.mkdir(parents=True, exist_ok=True)
-    shape = (len(manifest['samples']), 4, model.encoder.config.hidden_size, 8, 14, 14)
+    grid = cfg.image_size // cfg.patch_size
+    shape = (len(manifest['samples']), 4, cfg.hidden_size, cfg.num_frames // cfg.tubelet_size, grid, grid)
     with exclusive_file_lock(folder/'build.lock'):
         if (folder/'complete.json').exists():
             previous = json.loads((folder/'complete.json').read_text())
@@ -102,14 +105,20 @@ def _loader(dataset, batch_size, *, training=False, seed=0, workers=2):
 
 
 def _forward(model, inputs, cached):
-    return model(features=list(inputs.unbind(1))) if cached else model(inputs)
+    if cached:
+        # The cache is stored in half precision even for an fp32 decoder run.
+        if inputs.dtype == torch.float16 and not torch.is_autocast_enabled(inputs.device.type):
+            inputs = inputs.float()
+        return model(features=list(inputs.unbind(1)))
+    return model(inputs)
 
 
 @torch.no_grad()
 def evaluate(model, loader, device, weights, *, precision='bf16', cached=False,
-             intervention='all_channels', collect_examples=False, nesting_weight=.1):
+             intervention='all_channels', collect_examples=False, example_count=8, by_bucket=False, nesting_weight=.1):
     model.eval()
     metrics = {head: SegmentationMetrics(len(CLASS_NAMES[head])) for head in model.head_names}
+    buckets = {}
     totals, samples = {}, 0
     examples = []
     example_indices = set()
@@ -117,9 +126,9 @@ def evaluate(model, loader, device, weights, *, precision='bf16', cached=False,
         candidates = list(zip(loader.dataset.indices, loader.dataset.samples))
         for criterion in (lambda row: row['contains_ot'], lambda row: row['bucket']=='A',
                           lambda row: row['bucket']=='B', lambda row: row['bucket']=='C'):
-            chosen = [index for index,row in candidates if criterion(row) and index not in example_indices][:2]
+            chosen = [index for index,row in candidates if criterion(row) and index not in example_indices][:example_count//4]
             example_indices.update(chosen)
-        example_indices.update([index for index,_ in candidates if index not in example_indices][:8-len(example_indices)])
+        example_indices.update([index for index,_ in candidates if index not in example_indices][:example_count-len(example_indices)])
     for inputs, labels, indices in loader:
         inputs = inputs.to(device, non_blocking=True)
         labels = {head: value.to(device, non_blocking=True) for head, value in labels.items()}
@@ -137,7 +146,15 @@ def evaluate(model, loader, device, weights, *, precision='bf16', cached=False,
         samples += len(inputs)
         for head in outputs:
             metrics[head].update(outputs[head], labels[head], convective=head=='rdt')
-        if collect_examples and len(examples) < 8:
+        if by_bucket:
+            batch_buckets = [loader.dataset.manifest['samples'][int(i)]['bucket'] or 'unclassified' for i in indices]
+            for bucket in sorted(set(batch_buckets)):
+                if bucket not in buckets:
+                    buckets[bucket] = {h: SegmentationMetrics(len(CLASS_NAMES[h])) for h in outputs}
+                selected = [i for i, value in enumerate(batch_buckets) if value == bucket]
+                for head, metric in buckets[bucket].items():
+                    metric.update(outputs[head][selected], labels[head][selected], convective=head=='rdt')
+        if collect_examples and len(examples) < example_count:
             for i, index in enumerate(indices):
                 if int(index) not in example_indices:
                     continue
@@ -145,8 +162,12 @@ def evaluate(model, loader, device, weights, *, precision='bf16', cached=False,
                     predictions={key: (val[i,0] >= 0).to(torch.uint8).cpu().numpy() if key == 'cma'
                                  else val[i].argmax(0).to(torch.uint8).cpu().numpy() for key, val in outputs.items()})
                 examples.append(example)
-    return dict(samples=samples, losses={key: value/samples for key, value in totals.items()},
-        metrics={head: value.result(convective=head=='rdt') for head, value in metrics.items()}), examples
+    result = dict(samples=samples, losses={key: value/samples for key, value in totals.items()},
+        metrics={head: value.result(convective=head=='rdt') for head, value in metrics.items()})
+    if by_bucket:
+        result['metrics_by_bucket'] = {b: {h: m.result(convective=h=='rdt') for h, m in group.items()}
+                                       for b, group in buckets.items()}
+    return result, examples
 
 
 def _auxiliary_loss(model, inputs):
@@ -165,6 +186,10 @@ def run_probe(config, dataset, output_root):
         manifest = json.loads((dataset/'manifest.json').read_text())
         validate_manifest_acceptance(manifest)
         if (output/'result.json').exists():
+            saved_identity = json.loads((output/'identity.json').read_text())
+            dataset_digest = hashlib.sha256((dataset/'manifest.json').read_bytes()).hexdigest()
+            if saved_identity['dataset_manifest_sha256'] != dataset_digest:
+                raise ValueError('Completed run uses a different dataset')
             if json.loads((output/'config.json').read_text()) != config:
                 raise ValueError('Completed run uses different settings')
             return json.loads((output/'result.json').read_text())
@@ -187,7 +212,13 @@ def run_probe(config, dataset, output_root):
         mode = config.get('encoder_mode', 'frozen')
         # Reset decoder RNG for every run: fresh heads with matched initialization.
         torch.manual_seed(seed+101)
-        model = ThreeHeadProbe(encoder, config['heads'], encoder_mode=mode).to(device)
+        decoder = config.get('decoder', 'trilinear')
+        architectures = {'trilinear': ThreeHeadProbe, 'subpatch': SubPatchThreeHeadProbe}
+        if decoder not in architectures:
+            raise ValueError(f'Unknown decoder {decoder}')
+        if 'required_hidden_size' in config and encoder.config.hidden_size != config['required_hidden_size']:
+            raise ValueError('Encoder width differs from the experimental plan')
+        model = architectures[decoder](encoder, config['heads'], encoder_mode=mode).to(device)
         if config.get('auxiliary_mae', False):
             model.auxiliary_mae = VideoMAEV2ForPreTraining(model.encoder.config).to(device)
             original = torch.load(config['source'], map_location='cpu', weights_only=False)['model']
@@ -213,6 +244,8 @@ def run_probe(config, dataset, output_root):
             if incompat.unexpected_keys:
                 raise ValueError('Cumulative parent decoder is incompatible')
         initial_hash = state_digest(model.encoder)
+        if 'expected_encoder_prefix' in config and not initial_hash.startswith(config['expected_encoder_prefix']):
+            raise ValueError('Leonardo encoder digest differs from handoff')
         anchor = None
         if config.get('anchor_weight', 0.):
             initial, _ = make_encoder(config['source'])
@@ -224,7 +257,7 @@ def run_probe(config, dataset, output_root):
             head_parameters=sum(p.numel() for name,p in model.named_parameters() if not name.startswith('encoder.')),
             trainable_encoder_parameters=sum(p.numel() for p in model.encoder.parameters() if p.requires_grad))
         identity['sources'] = {name: hashlib.sha256(Path(__file__).with_name(name).read_bytes()).hexdigest()
-                               for name in ('three_head_training.py','three_head_model.py','three_head_data.py')}
+                               for name in ('three_head_training.py','three_head_model.py','three_head_data.py', 'subpatch_probe.py')}
         if (output/'identity.json').exists() and json.loads((output/'identity.json').read_text()) != identity:
             raise ValueError('Resume identity differs; select a new output directory')
         atomic_json(output/'identity.json', identity); atomic_json(output/'config.json', config)
@@ -317,13 +350,16 @@ def run_probe(config, dataset, output_root):
             atomic_json(output/'history.json', history)
             atomic_json(output/'progress.json', dict(status='epoch_complete', completed_epochs=epoch,
                 epochs=epochs, updates=updates, best_epoch=best_epoch, heartbeat_utc=pd_timestamp()))
+        if cached and state_digest(model.encoder) != initial_hash:
+            raise RuntimeError('Frozen encoder changed during training')
         model.load_state_dict(torch.load(output/'checkpoint_best.pt', map_location=device, weights_only=False)['model'])
         final_hash = state_digest(model.encoder)
         if cached and final_hash != initial_hash:
             raise RuntimeError('Scientific frozen probe modified its encoder')
         model.encoder.save_pretrained(output/'encoder_best')
         test, examples = evaluate(model, loaders['test'], device, weights, precision=precision, cached=cached,
-                                  collect_examples=True, nesting_weight=config.get('nesting_weight',.1))
+                                  collect_examples=True, example_count=config.get('example_count', 8),
+                                  by_bucket=config.get('metrics_by_bucket', False), nesting_weight=config.get('nesting_weight',.1))
         for example in examples:
             payload = {f'target_{key}':value for key,value in example['targets'].items()}
             payload.update({f'prediction_{key}':value for key,value in example['predictions'].items()})
@@ -331,12 +367,15 @@ def run_probe(config, dataset, output_root):
         interventions = {}
         if config.get('ablations', False):
             raw_loader = _loader(ProbeDataset(dataset, manifest, 'test'), min(batch_size,4))
-            for intervention in ('shuffle_time','repeat_last','teacher_two_channels','wv_and_ir108','without_ir134'):
+            for intervention in config.get('interventions', (
+                    'shuffle_time','repeat_last','teacher_two_channels','wv_and_ir108','without_ir134')):
                 atomic_json(output/'progress.json', dict(status='diagnostic_evaluation', intervention=intervention,
                     completed_epochs=epochs, heartbeat_utc=pd_timestamp()))
                 interventions[intervention], _ = evaluate(model, raw_loader, device, weights, precision=precision,
                     intervention=intervention, nesting_weight=config.get('nesting_weight',.1))
         result = dict(config=config, best_epoch=best_epoch, completed_epochs=epochs, updates=updates,
+            best_epoch_per_head={head: min(history, key=lambda row: row['validation']['losses'][head])['epoch']
+                                 for head in model.head_names},
             best_validation=history[best_epoch-1]['validation'], test=test, interventions=interventions,
             encoder_unchanged=initial_hash==final_hash, initial_encoder_sha256=initial_hash,
             selected_encoder_sha256=final_hash)

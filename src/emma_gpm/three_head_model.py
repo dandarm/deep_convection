@@ -19,7 +19,8 @@ from .three_head_data import CLASS_NAMES
 def make_encoder(source, kind='pretrained'):
     config = encoder_source_config(source, SimpleNamespace(history_frames=16))
     if kind == 'rgb':
-        checkpoint = 'MCG-NJU/videomae-small-finetuned-kinetics'
+        checkpoint = {384: 'MCG-NJU/videomae-small-finetuned-kinetics',
+                      768: 'MCG-NJU/videomae-base-finetuned-kinetics'}[config.hidden_size]
         rgb = VideoMAEModel.from_pretrained(checkpoint)
         if rgb.config.hidden_size != config.hidden_size or rgb.config.num_hidden_layers != 12:
             raise ValueError('RGB control must match the SEVIRI encoder architecture')
@@ -279,7 +280,7 @@ def diagnostic_input(clips, mode, *, seed=0):
         return result[:, order]
     if mode == 'repeat_last':
         return result[:, -1:].expand_as(result).contiguous()
-    keep = {'teacher_two_channels': (0, 4), 'wv_and_ir108': (0, 1, 4),
+    keep = {'ir108_only': (4,), 'teacher_two_channels': (0, 4), 'wv_and_ir108': (0, 1, 4),
             'without_ir134': (0, 1, 2, 3, 4, 5)}
     if mode not in keep:
         raise ValueError('Unknown diagnostic intervention')

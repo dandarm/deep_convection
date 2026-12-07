@@ -1,6 +1,9 @@
 """Unit tests for the deterministic SubPatchFPN3D and SubPatchThreeHeadProbe."""
 from __future__ import annotations
 
+import json
+
+import numpy as np
 import torch
 from transformers import VideoMAEConfig, VideoMAEModel
 
@@ -47,3 +50,28 @@ def test_subpatch_probe_shapes_and_frozen_backbone_invariance():
     assert all(p.grad is None for p in probe.encoder.parameters())
     assert any(p.grad is not None and p.grad.abs().sum() > 0 for p in probe.fpn.parameters())
     assert state_digest(probe.encoder) == before
+
+
+def test_both_decoders_use_same_frozen_cache(tmp_path):
+    from emma_gpm.three_head_model import ThreeHeadProbe
+    from emma_gpm.three_head_training import feature_cache, _forward
+
+    cfg = VideoMAEConfig(image_size=32, patch_size=16, num_frames=4, num_channels=7,
+                         tubelet_size=2, hidden_size=24, num_hidden_layers=12,
+                         num_attention_heads=3, intermediate_size=48)
+    encoder = VideoMAEModel(cfg)
+    np.save(tmp_path/'clip.npy', np.ones((4, 7, 32, 32), dtype=np.float16))
+    label = np.zeros((4, 32, 32), dtype=np.uint8)
+    np.savez(tmp_path/'targets.npz', cma=label, ct=label, rdt=label)
+    manifest = dict(statistics=dict(global_mean_k=0., global_std_k=1.),
+                    samples=[dict(split='train', clip='clip.npy', targets='targets.npz')])
+    (tmp_path/'manifest.json').write_text(json.dumps(manifest))
+    cache_paths = []
+    for architecture in (ThreeHeadProbe, SubPatchThreeHeadProbe):
+        model = architecture(encoder)
+        features = feature_cache(model, tmp_path, manifest, tmp_path, torch.device('cpu'), 'fp32')
+        cache_paths.append(features.filename)
+        assert features.shape == (1, 4, 24, 2, 2, 2)
+        outputs = _forward(model, torch.from_numpy(features.copy()), cached=True)
+        assert outputs['rdt'].shape == (1, 5, 4, 32, 32)
+    assert cache_paths[0] == cache_paths[1]

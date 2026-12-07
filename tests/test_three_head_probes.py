@@ -211,6 +211,9 @@ def test_diagnostic_interventions_are_explicit_and_leave_original_unchanged():
     ablated=diagnostic_input(x,'without_ir134')
     assert torch.count_nonzero(ablated[:,:,6])==0
     assert torch.equal(ablated[:,:,:6],x[:,:,:6])
+    thermal = diagnostic_input(x, 'ir108_only')
+    torch.testing.assert_close(thermal[:,:,4], x[:,:,4])
+    assert torch.count_nonzero(thermal[:,:,[0,1,2,3,5,6]]) == 0
     assert torch.equal(before,x)
 
 
