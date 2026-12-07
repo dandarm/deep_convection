@@ -9,6 +9,7 @@ import numpy as np
 import pandas as pd
 
 from .ssl_random_sampling import geographic_origin_mask, origin_rectangles
+from .ssl_archive_stores import open_archive_store
 
 
 def _physical_support(record):
@@ -82,7 +83,7 @@ def record_capacity(record, geographic, *, crop=224, frames=16, memo=None, follo
     return observations,windows
 
 
-def archive_coverage(inventory, domain=(-20,40,30,70)):
+def archive_coverage(inventory, domain=(-20,40,30,70), *, progress=None):
     """Use coordinates and chunk presence only; read no radiance arrays."""
     import xarray as xr
     root=Path(inventory['root'])
@@ -91,8 +92,8 @@ def archive_coverage(inventory, domain=(-20,40,30,70)):
     starts=set()
     days=[]
     records={}
-    for record in inventory['stores']:
-        with xr.open_zarr(root/record['store'],consolidated=True,chunks=None) as ds:
+    for index, record in enumerate(inventory['stores'], 1):
+        with open_archive_store(root, record) as ds:
             x,y=np.asarray(ds.x.values),np.asarray(ds.y.values)
             projection=ds.attrs['projection_wkt']
             fingerprint=hashlib.sha256(x.tobytes()+y.tobytes()+str(projection).encode()).hexdigest()
@@ -106,7 +107,9 @@ def archive_coverage(inventory, domain=(-20,40,30,70)):
         if date in records or not (times.normalize()==date).all():
             raise ValueError('Expected one daily store per UTC date')
         records[date]=(record,key)
-    for date,(record,key) in sorted(records.items()):
+        if progress:
+            progress(dict(stage='coverage_geometry', completed=index, total=len(inventory['stores'])))
+    for index, (date,(record,key)) in enumerate(sorted(records.items()), 1):
         geographic,memo=geometries[key]
         neighbor=records.get(date+pd.Timedelta(days=1))
         following=neighbor[0] if neighbor is not None and neighbor[1]==key else None
@@ -123,6 +126,8 @@ def archive_coverage(inventory, domain=(-20,40,30,70)):
             crop_candidates=sum(n for _,n in windows),store=record['store'],
             cross_midnight_windows=sum(t.normalize()!=(t+pd.Timedelta(minutes=75)).normalize()
                                        for t,_ in windows)))
+        if progress:
+            progress(dict(stage='coverage_capacity', completed=index, total=len(records)))
     if not days:
         raise ValueError('No geographically supported observations in this inventory')
     daily=pd.DataFrame(days).sort_values('date').reset_index(drop=True)

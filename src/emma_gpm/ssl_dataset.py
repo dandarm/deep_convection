@@ -31,7 +31,7 @@ def array_chunks(store, name, metadata):
             for index in itertools.product(*(range(n) for n in counts))]
 
 
-def inventory_upload(root, stable_seconds=5):
+def inventory_upload(root, stable_seconds=5, *, years=None, progress=None):
     """Read coordinates only after every physical coordinate chunk is stable.
 
     ctime, not mtime, detects freshly received files when rsync preserves the
@@ -41,6 +41,8 @@ def inventory_upload(root, stable_seconds=5):
     stores, skipped = [], []
     cutoff = time.time() - stable_seconds
     for store in sorted(root.glob("[0-9][0-9][0-9][0-9]/*.zarr")):
+        if years is not None and int(store.parent.name) not in years:
+            continue
         try:
             metadata = json.loads((store / ".zmetadata").read_text())["metadata"]
             headers = [store / key for key in (".zmetadata", ".zgroup", ".zattrs")]
@@ -81,6 +83,9 @@ def inventory_upload(root, stable_seconds=5):
                 y_increasing=bool(coords["y"][-1] > coords["y"][0])))
         except (FileNotFoundError, ValueError, KeyError, OSError) as exc:
             skipped.append(dict(store=str(store.relative_to(root)), reason=str(exc)))
+        if progress:
+            progress(dict(stage='inventory_directory', store=str(store.relative_to(root)),
+                          accepted=len(stores), skipped=len(skipped)))
     return dict(stores=stores, skipped=skipped, stable_seconds=stable_seconds)
 
 
