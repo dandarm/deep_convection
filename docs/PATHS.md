@@ -71,3 +71,12 @@ e `--validation-manifest`.
   [probing a tre teste](three_head_probe_implementation.md) e
   [decoder subpatch](SUBPATCH_3D_DECODER.md) riportano i percorsi specifici
   dei dataset downstream, delle configurazioni e dei risultati.
+
+## Snapshot versionati per ambiente
+
+La raccolta [training_runs/ewc/2026-12-09_ssl](training_runs/ewc/2026-12-09_ssl/README.md)
+contiene le quattro figure delle loss rispetto agli aggiornamenti, in PNG e PDF,
+con CSV, inventario dei training e checksum. Si consulta dopo un clone su
+qualsiasi macchina, senza montaggi o checkpoint locali. `ewc` identifica
+l'ambiente dell'export; i run eseguiti su Leonardo restano indicati separatamente.
+Questa raccolta storica non descrive il nuovo dataset N4 2020–2023.

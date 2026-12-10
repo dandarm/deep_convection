@@ -856,6 +856,189 @@ def objective_minima(study):
     return pd.DataFrame(records)
 
 
+def dataset_scaling_summary(study, budget='full_history'):
+    """Best native loss versus dataset size, anchored within encoder and objective.
+
+    Only completed pretraining runs enter this summary. A shared-update budget
+    truncates every history before selecting its minimum, retaining all saved
+    evaluations up to that budget rather than just the common update points.
+    The snapshot must describe a single validation population, as enforced by
+    load_study/merge_studies; independent populations must be summarized apart.
+    """
+    if budget not in ('full_history', 'optimizer_steps'):
+        raise ValueError('Choose full_history or optimizer_steps for the scaling budget')
+    histories, weights = {}, {}
+    for run in study['runs'].values():
+        if run['stage']['kind'] != 'pretraining' or not run['complete'] or not run['epochs']:
+            continue
+        case = study['cases'][run['case']]
+        key = (case.get('encoder', 'Small'), run['name'], case['train_samples'])
+        if key in histories:
+            raise ValueError('Select one run per architecture, dataset size and objective')
+        terms = run.get('loss_weights', {'mvm': 1., 'future': 1.})
+        if run['name'] in weights and weights[run['name']] != terms:
+            raise ValueError('Scaling comparisons require the same objective weights')
+        weights[run['name']] = terms
+        histories[key] = _validation_trajectory(study, run)
+    if not histories:
+        return pd.DataFrame()
+    cap = None
+    if budget == 'optimizer_steps':
+        common = set.intersection(*(set(history.optimizer_steps) for history in histories.values()))
+        if not common:
+            raise ValueError('Scaling runs have no exact common saved optimizer update')
+        cap = max(common)
+    records = []
+    for (encoder, name, size), history in histories.items():
+        available_updates = int(history.optimizer_steps.iloc[-1])
+        eligible = history if cap is None else history[history.optimizer_steps <= cap]
+        best = eligible.loc[eligible.validation_objective_k2.idxmin()]
+        records.append({'Objective': LABELS[name], 'Encoder': encoder, 'Training clips': size,
+            'Minimum validation loss (K²)': best.validation_objective_k2,
+            'Epoch of minimum': int(best.epoch), 'Updates at minimum': int(best.optimizer_steps),
+            'Budget': budget, 'Budget updates': int(eligible.optimizer_steps.iloc[-1]),
+            'Budget epochs': int(eligible.epoch.iloc[-1]), 'Available updates': available_updates,
+            'Validation SHA256': study['validation_sha256']})
+    frame = pd.DataFrame(records).sort_values(['Objective', 'Encoder', 'Training clips']).reset_index(drop=True)
+    reference_size = frame['Training clips'].min()
+    reference = frame[frame['Training clips'] == reference_size].set_index(['Encoder', 'Objective'])
+    for index, row in frame.iterrows():
+        key = (row.Encoder, row.Objective)
+        if key not in reference.index:
+            raise ValueError('Every encoder and objective needs the same reference dataset size')
+        loss = reference.loc[key, 'Minimum validation loss (K²)']
+        if loss <= 0:
+            raise ValueError('Relative loss reduction requires a positive reference loss')
+        frame.loc[index, 'Reference validation loss (K²)'] = loss
+        frame.loc[index, 'Loss reduction (%)'] = 100 * (1 - row['Minimum validation loss (K²)'] / loss)
+    frame['Reference clips'] = reference_size
+    return frame
+
+
+def dataset_scaling_figure(summary):
+    """One axis: objective colours and separate Small/Base scaling curves."""
+    if summary.empty:
+        return None
+    if summary.Budget.nunique() != 1 or summary['Validation SHA256'].nunique() != 1:
+        raise ValueError('Select one budget and one validation population for the scaling figure')
+    if summary['Reference clips'].nunique() != 1:
+        raise ValueError('Scaling curves require a shared reference dataset size')
+    reference_size = int(summary['Reference clips'].iloc[0])
+    fig, axis = plt.subplots(figsize=(11, 6.4))
+    fig.subplots_adjust(top=.76, bottom=.22, left=.10, right=.97)
+    inverse = {label: name for name, label in LABELS.items()}
+    objectives = [LABELS[name] for name in ('mvm', 'future', 'joint', 'residual')
+                  if LABELS[name] in set(summary.Objective)]
+    styles = {'Small': ('-', 'o'), 'Base': ('--', 's')}
+    for objective in objectives:
+        for encoder, (style, marker) in styles.items():
+            rows = summary[(summary.Objective == objective) & (summary.Encoder == encoder)].sort_values('Training clips')
+            if rows.empty:
+                continue
+            axis.plot(rows['Training clips'], rows['Loss reduction (%)'], color=COLORS[inverse[objective]],
+                      linestyle=style, marker=marker, linewidth=2, markersize=6,
+                      markerfacecolor=COLORS[inverse[objective]] if encoder == 'Small' else 'white',
+                      label=f'{objective} · {encoder}')
+    axis.axhline(0, color='.4', linewidth=1, zorder=0)
+    axis.set_xscale('log', base=2)
+    sizes = sorted(summary['Training clips'].unique())
+    axis.set_xticks(sizes, [f'{size:,}' for size in sizes])
+    axis.set(xlabel='Training clips (each step doubles the dataset)',
+             ylabel=f'Validation loss reduction vs {reference_size:,} clips (%)')
+    axis.grid(alpha=.22)
+    axis.margins(x=.04, y=.12)
+    axis.spines[['top', 'right']].set_visible(False)
+    fig.suptitle('Benefit of increasing the SSL training set', fontsize=16, y=.98)
+    matched = summary.Budget.iloc[0] == 'optimizer_steps'
+    subtitle = (f"Best loss reached within {int(summary['Budget updates'].iloc[0]):,} optimizer updates per run"
+                if matched else 'Best validation loss reached over each completed training schedule')
+    fig.text(.5, .91, subtitle, ha='center', fontsize=11)
+    handles = [Line2D([], [], color=COLORS[inverse[objective]], linewidth=2, label=objective)
+               for objective in objectives]
+    handles += [Line2D([], [], color='.25', linestyle=style, marker=marker,
+                       markerfacecolor='.25' if encoder == 'Small' else 'white', label=encoder)
+                for encoder, (style, marker) in styles.items() if encoder in set(summary.Encoder)]
+    fig.legend(handles=handles, loc='upper center', bbox_to_anchor=(.5, .875), ncol=len(handles), frameon=False)
+    note = ('Equal update budget; validation cadence differs across dataset sizes.' if matched else
+            'Full training schedules have different update budgets; gains include additional optimization.')
+    fig.text(.10, .08, 'Reference matched by objective and encoder; positive values mean lower native loss.\n'
+             + note + '\nOne pretraining seed per configuration; lines connect measured dataset sizes.',
+             fontsize=9, color='.3', va='center')
+    return fig
+
+
+def dataset_scaling_figures(summary):
+    """One independent scaling figure per task, with Small and Base together."""
+    if summary.empty:
+        return {}
+    figures = {}
+    for objective in ('mvm', 'future', 'joint', 'residual'):
+        rows = summary[summary.Objective == LABELS[objective]]
+        if rows.empty:
+            continue
+        fig = dataset_scaling_figure(rows)
+        fig.suptitle(f'{LABELS[objective]}: benefit of increasing the training set', fontsize=16, y=.98)
+        figures[objective] = fig
+    if figures:
+        limits = (min(fig.axes[0].get_ylim()[0] for fig in figures.values()),
+                  max(fig.axes[0].get_ylim()[1] for fig in figures.values()))
+        for fig in figures.values():
+            fig.axes[0].set_ylim(limits)
+    return figures
+
+
+def scaling_stability_summary(study, window_epochs=10):
+    """Describe isolated minima, sustained windows and late error in full runs.
+
+    The selected window minimizes the median over exactly window_epochs
+    consecutive epochs. Its quartiles describe variation between checkpoints,
+    not uncertainty across validation samples or pretraining seeds. This is
+    still retrospective selection, and equal epoch windows span different
+    numbers of optimizer updates at different dataset sizes.
+    """
+    if not isinstance(window_epochs, int) or isinstance(window_epochs, bool) or window_epochs < 2:
+        raise ValueError('Stability windows require at least two consecutive epochs')
+    records = []
+    for run in study['runs'].values():
+        if run['stage']['kind'] != 'pretraining' or not run['complete'] or not run['epochs']:
+            continue
+        case = study['cases'][run['case']]
+        history = _validation_trajectory(study, run).reset_index(drop=True)
+        if (history.epoch.diff().dropna() != 1).any():
+            raise ValueError('Stability windows require consecutive saved epochs without gaps')
+        losses = history.validation_objective_k2
+        minimum = int(losses.idxmin())
+        record = {'Objective': LABELS[run['name']], 'Encoder': case.get('encoder', 'Small'),
+            'Training clips': case['train_samples'], 'Validation SHA256': study['validation_sha256'],
+            'Saved epochs': len(history), 'Window epochs': window_epochs,
+            'Minimum validation loss (K²)': float(losses.iloc[minimum]),
+            'Epoch of minimum': int(history.epoch.iloc[minimum]),
+            'Window start epoch': np.nan, 'Window end epoch': np.nan,
+            'Window start updates': np.nan, 'Window end updates': np.nan,
+            'Best window median (K²)': np.nan, 'Window Q25 (K²)': np.nan,
+            'Window Q75 (K²)': np.nan, 'Window maximum (K²)': np.nan,
+            'Window median excess over minimum (%)': np.nan, 'Final window median (K²)': np.nan}
+        if len(history) >= window_epochs:
+            rolling = losses.rolling(window_epochs, min_periods=window_epochs).median()
+            end = int(rolling.idxmin())  # Earliest window on exact ties.
+            start = end - window_epochs + 1
+            window = losses.iloc[start:end+1]
+            record.update({'Window start epoch': int(history.epoch.iloc[start]),
+                'Window end epoch': int(history.epoch.iloc[end]),
+                'Window start updates': int(history.optimizer_steps.iloc[start]),
+                'Window end updates': int(history.optimizer_steps.iloc[end]),
+                'Best window median (K²)': float(window.median()),
+                'Window Q25 (K²)': float(window.quantile(.25)),
+                'Window Q75 (K²)': float(window.quantile(.75)),
+                'Window maximum (K²)': float(window.max()),
+                'Window median excess over minimum (%)':
+                    100 * (window.median() / losses.iloc[minimum] - 1) if losses.iloc[minimum] > 0 else np.nan,
+                'Final window median (K²)': float(losses.tail(window_epochs).median())})
+        records.append(record)
+    return (pd.DataFrame(records).sort_values(['Objective', 'Encoder', 'Training clips']).reset_index(drop=True)
+            if records else pd.DataFrame())
+
+
 def learning_differences(study, comparison, family='pretraining', reference_sizes=None):
     """Candidate minus reference at exact shared updates; cumulative minima use full past histories."""
     if comparison not in ('architecture', 'dataset'):

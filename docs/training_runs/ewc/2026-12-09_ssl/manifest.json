@@ -1,0 +1,69 @@
+{
+  "export_environment": "ewc",
+  "figure_export_date_utc": "2026-12-09",
+  "packaged_at_utc": "2026-12-10T11:34:48.700331+00:00",
+  "source_base_commit": "2262248676ec67a48782f0d8cdfe674a74d4dfb3",
+  "source_note": "Local plotting changes are included in the publishing commit; source hashes identify the exact files used.",
+  "notebook_cell_id": "f605d79a",
+  "historical_runs": 40,
+  "additional_runs_with_history": 2,
+  "extended_validation": "Base Future / 131072: 10240 clips; separate from either 512-clip validation population.",
+  "source_files_sha256": {
+    "notebooks/study_seviri_ssl_training.ipynb": "9e6bda5bea3476950e87800876b96a8e63bf00106d58e1d08c0e568a588c3e2a",
+    "src/emma_gpm/ssl_study.py": "ca0c34febb51ee4b4bbde7b0101e19cdd9e12b19225e60abdac17397d163c06b"
+  },
+  "files": {
+    "base_future_131072_extended_validation.csv": {
+      "sha256": "308fbe127a1a0e7415a15c106f6a3d4d4a297e7631a22557a8d645a415a43fe0",
+      "bytes": 561
+    },
+    "learning_future.pdf": {
+      "sha256": "e4d09766b8b0a1465f972c1a836b02af8fee44e7829116bf754f5b951601d68e",
+      "bytes": 65595
+    },
+    "learning_future.png": {
+      "sha256": "44587bbad6eaed9bd9ea91c918f375330499399a7e20035a86004735c47d026f",
+      "bytes": 1303805
+    },
+    "learning_joint.pdf": {
+      "sha256": "67c774aefa4d1606b0ed5b891ec51a0369c0a4f7412ae5a2e3f1a0fdc30f3bb5",
+      "bytes": 60114
+    },
+    "learning_joint.png": {
+      "sha256": "94f690ab2467dc4def4e54d537baf1ffa44454c3a81c4849f852ebaaad99332f",
+      "bytes": 1288546
+    },
+    "learning_mvm.pdf": {
+      "sha256": "d0310ecaa0e1f5da90aa4557045b52da732f1ee5daed4c17b0256e0b80c2dcbc",
+      "bytes": 64383
+    },
+    "learning_mvm.png": {
+      "sha256": "5a5c9a5003891f9197d659a9a62bc456bae506fad49409b48f21bb353142391e",
+      "bytes": 1245605
+    },
+    "learning_residual.pdf": {
+      "sha256": "896be0dea2ecf2b0a706ae524655f85ae6cc797eec4dff5ac1db6c82544e529b",
+      "bytes": 46238
+    },
+    "learning_residual.png": {
+      "sha256": "0550664954d31492490b4b2af284ca85224165765e5174b9c932ffbda4e4fcf3",
+      "bytes": 1007172
+    },
+    "learning_trajectories.csv": {
+      "sha256": "7123e4e8796494783bcd68b6fac3868eee71b04cbf1f1381e4f30bf6169c9042",
+      "bytes": 982211
+    },
+    "objective_validation_minima.csv": {
+      "sha256": "eb565add6fde9ee35a6918347cd4c6b74b1ab5546e20ab6de5df1dbdccc6bbe0",
+      "bytes": 6731
+    },
+    "runs.csv": {
+      "bytes": 16803,
+      "sha256": "55af2d739bcd1fcd27ce4198ad0e507743788faf58086f59ff8d1639db591ff9"
+    },
+    "README.md": {
+      "sha256": "00871ab99456fc7930d0a7962286b063dfbb83dbcf9d2d0261e84c4315738220",
+      "bytes": 5552
+    }
+  }
+}
