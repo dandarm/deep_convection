@@ -150,24 +150,38 @@ def manifest_frame_counts(manifest):
         pd.to_datetime(instants,utc=True).normalize()).sum()
 
 
+def _plot_monthly_archive_coverage(ax, daily, dates):
+    years = range(dates.dt.year.min(), dates.dt.year.max()+1)
+    monthly = daily.groupby([dates.dt.year, dates.dt.month]).frames.sum()
+    fractions = np.array([
+        [100 * monthly.get((year, month), 0) / (calendar.monthrange(year, month)[1] * 288)
+         for month in range(1, 13)]
+        for year in years
+    ])
+    image = ax.imshow(fractions, aspect='auto', vmin=0, vmax=100, cmap='Blues')
+    ax.set(xticks=range(12), xticklabels=list(calendar.month_abbr)[1:],
+           yticks=range(len(years)), yticklabels=list(years), ylabel='Year',
+           title='Monthly archive coverage')
+    ax.figure.colorbar(image, ax=ax, label='Available five-minute slots (%)', shrink=.8)
+
+
+def archive_monthly_coverage_figure(daily):
+    """Render the monthly coverage panel as a standalone figure."""
+    import matplotlib.pyplot as plt
+
+    fig, ax = plt.subplots(figsize=(13, 4.5), layout='constrained')
+    _plot_monthly_archive_coverage(ax, daily, pd.to_datetime(daily.date, utc=True))
+    return fig
+
+
 def archive_coverage_figure(daily, summary, *, selected=None, training_samples=None, year=2022):
     import matplotlib.pyplot as plt
     import matplotlib.dates as mdates
     from matplotlib.lines import Line2D
 
-    daily=daily.copy()
     dates=pd.to_datetime(daily.date,utc=True)
-    years=range(dates.dt.year.min(),dates.dt.year.max()+1)
-    monthly=daily.groupby([dates.dt.year,dates.dt.month]).frames.sum()
-    fractions=np.array([[100*monthly.get((y,m),0)/(calendar.monthrange(y,m)[1]*288)
-                         for m in range(1,13)] for y in years])
     fig,(months,detail)=plt.subplots(2,1,figsize=(13,9),height_ratios=(1,1),layout='constrained')
-    cmap=plt.get_cmap('Blues').copy()
-    image=months.imshow(fractions,aspect='auto',vmin=0,vmax=100,cmap=cmap)
-    months.set(xticks=range(12),xticklabels=list(calendar.month_abbr)[1:],
-        yticks=range(len(years)),yticklabels=list(years),ylabel='Year',
-        title='Monthly archive coverage')
-    fig.colorbar(image,ax=months,label='Available five-minute slots (%)',shrink=.8)
+    _plot_monthly_archive_coverage(months, daily, dates)
     subset=daily.loc[dates.dt.year==year]
     detail.bar(pd.to_datetime(subset.date),subset.frames,width=.95,color='#bfd7ea',label='Archive observations')
     for (label,manifest),colour in zip((selected or {}).items(),('#D55E00','#009E73')):

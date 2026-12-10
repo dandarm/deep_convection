@@ -6,6 +6,9 @@ dinamiche convettive mediante pseudo-label deterministiche RDT-CW-inspired.
 Il teacher principale aggiornato è multispettrale UTLS v0, secondo
 `HANDOFF_RDT_TEACHER_IMPLEMENTATION.md` (decisione del 13 ottobre 2026).
 
+Per le posizioni di archivi SEVIRI, dataset SSL, manifest, log e figure,
+consultare [docs/PATHS.md](docs/PATHS.md).
+
 ## Letture obbligatorie
 
 Prima di modificare codice, configurazioni o documentazione, leggere
