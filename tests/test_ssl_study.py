@@ -589,3 +589,136 @@ def test_validation_minimum_uses_joint_objective_and_earliest_tie(series):
     assert minima['Minimum validation loss (K²)'] == 44.
     assert minima['Updates at minimum'] == minima['Epoch of minimum'] == 1
     assert minima['Last saved updates'] == 3
+
+
+def test_scaling_anchors_each_encoder_at_smallest_size_independent_of_run_order(series):
+    snapshot = study.load_study(series)
+    snapshot['runs'] = {key: run for key, run in snapshot['runs'].items() if key[1] == 'future'}
+    snapshot['cases']['n4']['stats'] = {'global_std_k': 3.}
+    for size, multiplier in ((2, 4.), (4, 2.)):
+        case = f'base_n{size}'
+        snapshot['cases'][case] = {**snapshot['cases'][f'n{size}'], 'encoder': 'Base'}
+        source = snapshot['runs'][f'n{size}', 'future']
+        snapshot['runs'][case, 'future'] = {**source, 'case': case,
+            'epochs': [{**row, 'validation_future': row['validation_future'] * multiplier}
+                       for row in source['epochs']]}
+    snapshot['runs'] = dict(reversed(list(snapshot['runs'].items())))
+    frame = study.dataset_scaling_summary(snapshot)
+    assert set(frame['Reference clips']) == {2}
+    references = frame[frame['Training clips'] == 2]
+    assert (references['Loss reduction (%)'] == 0).all()
+    small = frame[(frame.Encoder == 'Small') & (frame['Training clips'] == 4)].iloc[0]
+    base = frame[(frame.Encoder == 'Base') & (frame['Training clips'] == 4)].iloc[0]
+    # Different global normalization is applied before comparing physical losses.
+    assert small['Minimum validation loss (K²)'] == pytest.approx(11.25)
+    assert small['Reference validation loss (K²)'] == 5.
+    assert small['Loss reduction (%)'] == pytest.approx(-125.)
+    assert base['Reference validation loss (K²)'] == 20.
+    assert base['Loss reduction (%)'] == pytest.approx(-12.5)
+    assert set(frame['Validation SHA256']) == {snapshot['validation_sha256']}
+
+
+def test_scaling_budget_uses_all_past_minima_without_seeing_later_updates(series):
+    snapshot = study.load_study(series)
+    snapshot['runs'] = {key: run for key, run in snapshot['runs'].items() if key[1] == 'future'}
+    for case, updates, values in [('n2', [1, 2, 3, 4], [10., 8., 1., 9.]),
+                                  ('n4', [2, 4, 6, 8], [2., 3., .01, .02])]:
+        snapshot['runs'][case, 'future']['epochs'] = [dict(epoch=i+1, optimizer_steps=u,
+            train_future=v, validation_future=v) for i, (u, v) in enumerate(zip(updates, values))]
+    matched = study.dataset_scaling_summary(snapshot, 'optimizer_steps')
+    assert set(matched['Budget updates']) == {4}
+    assert matched['Budget epochs'].tolist() == [4, 2]
+    assert matched['Epoch of minimum'].tolist() == [3, 1]
+    assert matched['Loss reduction (%)'].tolist() == [0., -100.]
+    full = study.dataset_scaling_summary(snapshot)
+    assert full['Budget updates'].tolist() == [4, 8]
+    assert full['Epoch of minimum'].tolist() == [3, 3]
+    assert full['Loss reduction (%)'].tolist() == [0., 99.]
+    fig = study.dataset_scaling_figure(matched)
+    try:
+        axis = fig.axes[0]
+        assert len(fig.axes) == 1 and axis.get_xscale() == 'log'
+        assert axis.get_yscale() == 'linear'
+        curve = next(line for line in axis.lines if line.get_label() == 'Future · Small')
+        assert curve.get_ydata().tolist() == [0., -100.]
+        fig.canvas.draw()
+    finally:
+        plt.close(fig)
+    with pytest.raises(ValueError, match='one budget'):
+        study.dataset_scaling_figure(pd.concat([full, matched]))
+
+
+def test_scaling_uses_complete_runs_and_weighted_joint_minimum(series):
+    snapshot = study.load_study(series)
+    snapshot['runs'] = {key: run for key, run in snapshot['runs'].items() if key[1] == 'joint'}
+    run = snapshot['runs']['n2', 'joint']
+    run['epochs'] = [dict(epoch=i+1, optimizer_steps=i+1, train_mvm=m, train_future=f,
+                         validation_mvm=m, validation_future=f)
+                     for i, (m, f) in enumerate([(1., 10.), (10., 2.), (1., 10.)])]
+    frame = study.dataset_scaling_summary(snapshot)
+    assert len(frame) == 1  # The n4 Joint run has an incomplete schedule.
+    assert frame.iloc[0]['Minimum validation loss (K²)'] == 44.
+    assert frame.iloc[0]['Epoch of minimum'] == 1
+    assert frame.iloc[0]['Loss reduction (%)'] == 0.
+
+
+def test_scaling_task_figures_keep_encoders_together_with_common_limits(series):
+    snapshot = study.load_study(series)
+    snapshot['cases']['base_n2'] = {**snapshot['cases']['n2'], 'encoder': 'Base'}
+    for objective in ('mvm', 'future', 'joint', 'residual'):
+        source = snapshot['runs']['n2', objective]
+        snapshot['runs']['base_n2', objective] = {**source, 'case': 'base_n2'}
+    frame = study.dataset_scaling_summary(snapshot)
+    frame.loc[(frame.Objective == 'Future') & (frame['Training clips'] == 4), 'Loss reduction (%)'] = -25.
+    figures = study.dataset_scaling_figures(frame)
+    try:
+        assert set(figures) == {'mvm', 'future', 'joint', 'residual'}
+        assert len({fig.axes[0].get_ylim() for fig in figures.values()}) == 1
+        for objective, fig in figures.items():
+            assert len(fig.axes) == 1
+            curves = [line for line in fig.axes[0].lines if ' · ' in line.get_label()]
+            assert {line.get_label() for line in curves} == {
+                f'{study.LABELS[objective]} · Small', f'{study.LABELS[objective]} · Base'}
+            assert curves[0].get_linestyle() == '-' and curves[1].get_linestyle() == '--'
+            assert fig.axes[0].get_xscale() == 'log'
+            fig.canvas.draw()
+    finally:
+        for fig in figures.values():
+            plt.close(fig)
+
+
+def test_stability_separates_isolated_minimum_from_weighted_window_statistics(series):
+    snapshot = study.load_study(series)
+    run = snapshot['runs']['n2', 'joint']
+    run['loss_weights'] = {'mvm': 2., 'future': 1.}
+    run['epochs'] = [dict(epoch=i+1, optimizer_steps=(i+1)*16,
+        train_mvm=.25, train_future=v-.5, validation_mvm=.25, validation_future=v-.5)
+        for i, v in enumerate([10., 1., 10., 10., 6., 6., 6., 20.])]
+    snapshot['runs'] = {('n2', 'joint'): run}
+    row = study.scaling_stability_summary(snapshot, window_epochs=3).iloc[0]
+    assert row['Minimum validation loss (K²)'] == 4.
+    assert row['Epoch of minimum'] == 2
+    assert row['Best window median (K²)'] == 24.
+    assert row['Window start epoch'] == 4 and row['Window end epoch'] == 6
+    assert row['Window start updates'] == 64 and row['Window end updates'] == 96
+    assert row['Window Q25 (K²)'] == 24. and row['Window Q75 (K²)'] == 32.
+    assert row['Window maximum (K²)'] == 40.
+    assert row['Final window median (K²)'] == 24.
+    assert row['Window median excess over minimum (%)'] == 500.
+    assert row['Validation SHA256'] == snapshot['validation_sha256']
+
+
+def test_stability_never_shortens_windows_or_bridges_missing_epochs(series):
+    snapshot = study.load_study(series)
+    run = snapshot['runs']['n2', 'future']
+    snapshot['runs'] = {('n2', 'future'): run}
+    row = study.scaling_stability_summary(snapshot, window_epochs=5).iloc[0]
+    assert pd.isna(row['Best window median (K²)'])
+    assert pd.isna(row['Window start epoch']) and pd.isna(row['Final window median (K²)'])
+    assert row['Window epochs'] == 5 and row['Saved epochs'] == 4
+    assert row['Minimum validation loss (K²)'] == 5.
+    run['epochs'] = [epoch for epoch in run['epochs'] if epoch['epoch'] != 2]
+    with pytest.raises(ValueError, match='consecutive saved epochs'):
+        study.scaling_stability_summary(snapshot, window_epochs=2)
+    with pytest.raises(ValueError, match='at least two'):
+        study.scaling_stability_summary(snapshot, window_epochs=1)

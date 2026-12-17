@@ -9,6 +9,7 @@ import numpy as np
 import pandas as pd
 
 from .ssl_random_sampling import geographic_origin_mask, origin_rectangles
+from .ssl_archive_stores import open_archive_store
 
 
 def _physical_support(record):
@@ -82,7 +83,7 @@ def record_capacity(record, geographic, *, crop=224, frames=16, memo=None, follo
     return observations,windows
 
 
-def archive_coverage(inventory, domain=(-20,40,30,70)):
+def archive_coverage(inventory, domain=(-20,40,30,70), *, progress=None):
     """Use coordinates and chunk presence only; read no radiance arrays."""
     import xarray as xr
     root=Path(inventory['root'])
@@ -91,8 +92,8 @@ def archive_coverage(inventory, domain=(-20,40,30,70)):
     starts=set()
     days=[]
     records={}
-    for record in inventory['stores']:
-        with xr.open_zarr(root/record['store'],consolidated=True,chunks=None) as ds:
+    for index, record in enumerate(inventory['stores'], 1):
+        with open_archive_store(root, record) as ds:
             x,y=np.asarray(ds.x.values),np.asarray(ds.y.values)
             projection=ds.attrs['projection_wkt']
             fingerprint=hashlib.sha256(x.tobytes()+y.tobytes()+str(projection).encode()).hexdigest()
@@ -106,7 +107,9 @@ def archive_coverage(inventory, domain=(-20,40,30,70)):
         if date in records or not (times.normalize()==date).all():
             raise ValueError('Expected one daily store per UTC date')
         records[date]=(record,key)
-    for date,(record,key) in sorted(records.items()):
+        if progress:
+            progress(dict(stage='coverage_geometry', completed=index, total=len(inventory['stores'])))
+    for index, (date,(record,key)) in enumerate(sorted(records.items()), 1):
         geographic,memo=geometries[key]
         neighbor=records.get(date+pd.Timedelta(days=1))
         following=neighbor[0] if neighbor is not None and neighbor[1]==key else None
@@ -123,6 +126,8 @@ def archive_coverage(inventory, domain=(-20,40,30,70)):
             crop_candidates=sum(n for _,n in windows),store=record['store'],
             cross_midnight_windows=sum(t.normalize()!=(t+pd.Timedelta(minutes=75)).normalize()
                                        for t,_ in windows)))
+        if progress:
+            progress(dict(stage='coverage_capacity', completed=index, total=len(records)))
     if not days:
         raise ValueError('No geographically supported observations in this inventory')
     daily=pd.DataFrame(days).sort_values('date').reset_index(drop=True)
@@ -145,24 +150,38 @@ def manifest_frame_counts(manifest):
         pd.to_datetime(instants,utc=True).normalize()).sum()
 
 
+def _plot_monthly_archive_coverage(ax, daily, dates):
+    years = range(dates.dt.year.min(), dates.dt.year.max()+1)
+    monthly = daily.groupby([dates.dt.year, dates.dt.month]).frames.sum()
+    fractions = np.array([
+        [100 * monthly.get((year, month), 0) / (calendar.monthrange(year, month)[1] * 288)
+         for month in range(1, 13)]
+        for year in years
+    ])
+    image = ax.imshow(fractions, aspect='auto', vmin=0, vmax=100, cmap='Blues')
+    ax.set(xticks=range(12), xticklabels=list(calendar.month_abbr)[1:],
+           yticks=range(len(years)), yticklabels=list(years), ylabel='Year',
+           title='Monthly archive coverage')
+    ax.figure.colorbar(image, ax=ax, label='Available five-minute slots (%)', shrink=.8)
+
+
+def archive_monthly_coverage_figure(daily):
+    """Render the monthly coverage panel as a standalone figure."""
+    import matplotlib.pyplot as plt
+
+    fig, ax = plt.subplots(figsize=(13, 4.5), layout='constrained')
+    _plot_monthly_archive_coverage(ax, daily, pd.to_datetime(daily.date, utc=True))
+    return fig
+
+
 def archive_coverage_figure(daily, summary, *, selected=None, training_samples=None, year=2022):
     import matplotlib.pyplot as plt
     import matplotlib.dates as mdates
     from matplotlib.lines import Line2D
 
-    daily=daily.copy()
     dates=pd.to_datetime(daily.date,utc=True)
-    years=range(dates.dt.year.min(),dates.dt.year.max()+1)
-    monthly=daily.groupby([dates.dt.year,dates.dt.month]).frames.sum()
-    fractions=np.array([[100*monthly.get((y,m),0)/(calendar.monthrange(y,m)[1]*288)
-                         for m in range(1,13)] for y in years])
     fig,(months,detail)=plt.subplots(2,1,figsize=(13,9),height_ratios=(1,1),layout='constrained')
-    cmap=plt.get_cmap('Blues').copy()
-    image=months.imshow(fractions,aspect='auto',vmin=0,vmax=100,cmap=cmap)
-    months.set(xticks=range(12),xticklabels=list(calendar.month_abbr)[1:],
-        yticks=range(len(years)),yticklabels=list(years),ylabel='Year',
-        title='Monthly archive coverage')
-    fig.colorbar(image,ax=months,label='Available five-minute slots (%)',shrink=.8)
+    _plot_monthly_archive_coverage(months, daily, dates)
     subset=daily.loc[dates.dt.year==year]
     detail.bar(pd.to_datetime(subset.date),subset.frames,width=.95,color='#bfd7ea',label='Archive observations')
     for (label,manifest),colour in zip((selected or {}).items(),('#D55E00','#009E73')):

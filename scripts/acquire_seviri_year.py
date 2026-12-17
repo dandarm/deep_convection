@@ -284,6 +284,12 @@ def acquire_day(day,collection,args,work,key,secret):
             verify_store(store,existing_times(store))
             shutil.rmtree(backup)
     provider_products=[p for p in collection.search(dtstart=day,dtend=following,set='brief') if day<=product_slot(p)<following]
+    # A delayed scan can end in the following nominal slot. Use its catalog
+    # start, then require agreement with Satpy below, rather than inferring
+    # the start from the end timestamp embedded in the filename.
+    catalog_slots={str(p):product_slot(p) for p in provider_products}
+    def native_slot(native):
+        return catalog_slots[native.stem] if native.stem in catalog_slots else native_slot_start_from_name(native)
     rss_products,excluded_provider=rss_eligible_products(provider_products)
     preferred=getattr(args,'preferred_satellite',None)
     priority=getattr(args,'satellite_priority',None)
@@ -322,13 +328,13 @@ def acquire_day(day,collection,args,work,key,secret):
     pending=[]; converted=set(); rejected=[]; scheduled=set()
     excluded_ids={row['id'] for row in excluded_provider}
     def eligible_natives():
-        for native in sorted(buffer.rglob('*.nat'),key=lambda p:(native_slot_start_from_name(p),p.name)):
+        for native in sorted(buffer.rglob('*.nat'),key=lambda p:(native_slot(p),p.name)):
             if native.stem in excluded_ids:
                 retained.append(retain_unselected_native(native,day,work))
                 atomic_json(selection_path,selection)
                 print(f'retained non-RSS native={native.name}; excluded before conversion',flush=True)
                 continue
-            slot=native_slot_start_from_name(native)
+            slot=native_slot(native)
             if not day<=slot<following:
                 raise ValueError('Native belongs to a different requested day')
             decision=resolved.get(pd.Timestamp(slot))
@@ -379,7 +385,7 @@ def acquire_day(day,collection,args,work,key,secret):
     conversion_progress()
     try:
         for native,read_crop in stream:
-            slot=native_slot_start_from_name(native)
+            slot=native_slot(native)
             try:
                 crop=read_crop()
             except Exception as error:

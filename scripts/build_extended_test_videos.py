@@ -399,7 +399,10 @@ def render_comparison_video(
         cbar.ax.set_yticklabels(CLASS_NAMES[h])
         cbar.ax.tick_params(labelsize=8.2)
 
-    loc = f"lat {meta['center_lat']:.1f}°, lon {meta['center_lon']:.1f}°"
+    if "center_lat" in meta and "center_lon" in meta:
+        loc = f"lat {meta['center_lat']:.1f}°, lon {meta['center_lon']:.1f}°"
+    else:
+        loc = f"crop y={meta['canonical_y']}, x={meta['canonical_x']}"
     period = meta.get("period_label", meta.get("period_tag", meta["day"]))
     regime = meta.get("regime_note", "")
     base_title = f"{period} · {loc} · {regime}"

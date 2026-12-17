@@ -293,7 +293,8 @@ def test_parallel_download_cache_and_truncated_payload(tmp_path,monkeypatch):
     assert not marker.exists()
 
 
-def test_success_publishes_new_frames_preserves_old_frames_and_cleans_owned_buffer(tmp_path,monkeypatch):
+@pytest.mark.parametrize('filename_end',['000400','000500'])
+def test_success_publishes_new_frames_preserves_old_frames_and_cleans_owned_buffer(tmp_path,monkeypatch,filename_end):
     import numpy as np
     import xarray as xr
     from scripts import acquire_seviri_year as job
@@ -309,13 +310,17 @@ def test_success_publishes_new_frames_preserves_old_frames_and_cleans_owned_buff
             start_time=start,end_time=start,calibration='brightness_temperature',units='K',source_path=Path('fake.nat'))
     old_time=datetime(2020,1,1,0,5)
     append_batch(store,[crop(old_time,270.)],'float16')
+    name=f'SCENE-20200101{filename_end}.000Z-NA.nat'
     def download(*args,**kwargs):
         buffer=args[3];buffer.mkdir(parents=True)
-        (buffer/'SCENE-20200101000400.000Z-NA.nat').write_bytes(b'fake payload')
+        (buffer/name).write_bytes(b'fake payload')
     monkeypatch.setattr(job,'download_interval',download)
     monkeypatch.setattr(job,'load_native_crop',lambda *args,**kwargs:crop(day,260.))
+    class Product:
+        sensing_start=day
+        def __str__(self):return name.removesuffix('.nat')
     class Collection:
-        def search(self,**kwargs):return [SimpleNamespace(sensing_start=day)]
+        def search(self,**kwargs):return [Product()]
     report=acquire_day(day,Collection(),args,work,'fake','fake')
     assert report['previous_frames']==1 and report['new_frames']==1 and report['stored_frames']==2
     with xr.open_zarr(store,consolidated=True,chunks=None) as ds:

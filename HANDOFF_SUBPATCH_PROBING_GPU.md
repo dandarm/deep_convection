@@ -156,3 +156,23 @@ Sulla macchina GPU servono solo le cartelle `training/encoder/` (+ `run_config.j
      1. elimina le micro-quadrettature viste sul mini-dataset da 12 clip e produce bordi frastagliati visivamente fedeli su CMA, CT e RDT;
      2. supera **contemporaneamente** `LightweightFPN3D` (su CMA, Low Cloud, High Opaque, Cirrus, Active CSI e OT) **e** il controllo `Random Base` con un margine netto e coerente su tutti i regimi;
      3. mostra un calo netto delle prestazioni sotto ablazione temporale (`shuffle_time`) e spettrale (`ir108_only`), provando che la sonda decodifica realmente struttura spazio-temporale e multispettrale appresa dal backbone SEVIRI.
+
+### Esecuzione su Fenrir
+
+Il piano locale [del dataset](configs/three_head_probe_dataset_gpu.json) usa i giorni 21–22, 24 e 28 giugno 2021 dell’archivio su disk1. In `results/leonardo_checkpoints/<run>/` collocare l’export originale `training/` e i due CSV originali in `dataset/`. Se il run registra anche una validation estesa con digest distinto, includere il suo CSV in `dataset/extended_validation.csv`. La preparazione verifica i digest dei CSV contro `training/run_config.json` prima di usare le date per l’audit. I teacher e le clip sono pubblicati in `results/subpatch_gpu/`.
+
+Il 19 novembre 2026 è stato approvato il [piano esplorativo locale](configs/three_head_probe_dataset_gpu_exploratory.json). L’accordo RDT–CT High Opaque sul dominio completo è stato 87,78% nel training, 86,48% in validation e 86,78% nel test. Gli scarti dalla soglia del 90% sono rispettivamente 2,22, 3,52 e 3,22 punti percentuali. Tutti gli split soddisfano i criteri CMA e Clear/Low. Il bucket B esplorativo ammette scene miste con centro su nube fredda. Dataset, sonde e video di questa variante sono in `results/subpatch_gpu/exploratory/`.
+
+Dalla radice del repository:
+
+```bash
+export PYTHONPATH="$PWD/src"
+for split in train validation test; do
+  .venv/bin/python scripts/prepare_three_head_probes.py --plan configs/three_head_probe_dataset_gpu.json --split "$split" || exit 1
+done
+.venv/bin/python scripts/prepare_three_head_probes.py --plan configs/three_head_probe_dataset_gpu_exploratory.json --materialize &&
+.venv/bin/python scripts/train_three_head_probes.py --plan configs/subpatch_gpu_ab.json &&
+.venv/bin/python scripts/summarize_subpatch_gpu.py --plan configs/subpatch_gpu_ab.json --ffmpeg /media/fenrir/disk1/danieleda/ffmpeg-7.0.2-amd64-static/ffmpeg
+```
+
+Il piano A/B usa batch da 16 e salva 16 esempi test comuni. Le ablazioni vengono calcolate per ciascun SubPatch, così il confronto resta disponibile anche per il modello selezionato sulla loss di validation. Il riepilogo scrive `probes/test_comparison.csv` e i video a cinque colonne in `probes/videos/`. Per ogni encoder Leonardo i video mostrano entrambi i decoder e, a turno, ciascuno dei due controlli Random Base. Le metriche per bucket descrivono i tre gruppi di campionamento definiti dal teacher.

@@ -8,6 +8,7 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT / 'src')]
 
+from emma_gpm.rdt.storage import sha256
 from emma_gpm.three_head_data import prepare_teacher_period, materialize_dataset
 from build_rdt_pure_gen_utls_week import _geometry
 
@@ -19,6 +20,23 @@ def main():
     parser.add_argument('--materialize', action='store_true')
     args = parser.parse_args()
     plan = json.loads(args.plan.read_text())
+    for run_config in plan.get('pretraining_run_configs', []):
+        training = Path(run_config).parent
+        identity = json.loads(Path(run_config).read_text())['identity']
+        for split in ('train', 'validation'):
+            manifest = training.parent / 'dataset' / (split + '.csv')
+            if str(manifest) not in plan['pretraining_manifests']:
+                raise ValueError(f'Missing {manifest} in leakage audit')
+            if sha256(manifest) != identity[split + '_sha256']:
+                raise ValueError(f'{manifest} differs from {run_config}')
+        extended = identity.get('extended_validation')
+        if extended:
+            digest = extended['manifest_sha256']
+            if not any(sha256(path) == digest for path in plan['pretraining_manifests']):
+                manifest = training.parent / 'dataset/extended_validation.csv'
+                if sha256(manifest) != digest:
+                    raise ValueError(f'{manifest} differs from {run_config}')
+                plan['pretraining_manifests'].append(str(manifest))
     if args.materialize:
         result = materialize_dataset(plan)
         print(json.dumps(dict(clips=len(result['samples']), statistics=result['statistics']), indent=2), flush=True)

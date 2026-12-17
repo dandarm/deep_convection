@@ -1,0 +1,101 @@
+{
+  "dataset": "results/subpatch_gpu/exploratory/dataset",
+  "output": "results/subpatch_gpu/exploratory/probes",
+  "defaults": {
+    "device": "cuda",
+    "precision": "bf16",
+    "epochs": 60,
+    "batch_size": 16,
+    "encoder_mode": "frozen",
+    "required_hidden_size": 768,
+    "head_lr": 0.001,
+    "weight_decay": 0.001,
+    "seed": 20261109,
+    "workers": 2,
+    "heads": [
+      "cma",
+      "ct",
+      "rdt"
+    ],
+    "example_count": 16,
+    "metrics_by_bucket": true
+  },
+  "experiments": [
+    {
+      "name": "G0-Trilinear-RandBase",
+      "kind": "random",
+      "decoder": "trilinear",
+      "source": "results/leonardo_checkpoints/ddp_spaced_iou020_base_future_250_20261110/training"
+    },
+    {
+      "name": "G0-SubPatch-RandBase",
+      "kind": "random",
+      "decoder": "subpatch",
+      "source": "results/leonardo_checkpoints/ddp_spaced_iou020_base_future_250_20261110/training",
+      "ablations": true,
+      "interventions": [
+        "shuffle_time",
+        "repeat_last",
+        "ir108_only"
+      ]
+    },
+    {
+      "name": "G1-Trilinear-RGB",
+      "kind": "rgb",
+      "decoder": "trilinear",
+      "source": "results/leonardo_checkpoints/ddp_spaced_iou020_base_future_250_20261110/training"
+    },
+    {
+      "name": "G1-SubPatch-RGB",
+      "kind": "rgb",
+      "decoder": "subpatch",
+      "source": "results/leonardo_checkpoints/ddp_spaced_iou020_base_future_250_20261110/training",
+      "ablations": true,
+      "interventions": [
+        "shuffle_time",
+        "repeat_last",
+        "ir108_only"
+      ]
+    },
+    {
+      "name": "G2-Trilinear-Leo10K",
+      "kind": "pretrained",
+      "decoder": "trilinear",
+      "source": "results/leonardo_checkpoints/ddp_spaced_iou020_base_future_250_20261110/training",
+      "expected_encoder_prefix": "bd9af5d1c79b"
+    },
+    {
+      "name": "G2-SubPatch-Leo10K",
+      "kind": "pretrained",
+      "decoder": "subpatch",
+      "source": "results/leonardo_checkpoints/ddp_spaced_iou020_base_future_250_20261110/training",
+      "expected_encoder_prefix": "bd9af5d1c79b",
+      "ablations": true,
+      "interventions": [
+        "shuffle_time",
+        "repeat_last",
+        "ir108_only"
+      ]
+    },
+    {
+      "name": "G3-Trilinear-Leo131K",
+      "kind": "pretrained",
+      "decoder": "trilinear",
+      "source": "results/leonardo_checkpoints/ddp_base_future_150_20261104/training",
+      "expected_encoder_prefix": "e7bc2439a831"
+    },
+    {
+      "name": "G3-SubPatch-Leo131K",
+      "kind": "pretrained",
+      "decoder": "subpatch",
+      "source": "results/leonardo_checkpoints/ddp_base_future_150_20261104/training",
+      "expected_encoder_prefix": "e7bc2439a831",
+      "ablations": true,
+      "interventions": [
+        "shuffle_time",
+        "repeat_last",
+        "ir108_only"
+      ]
+    }
+  ]
+}
