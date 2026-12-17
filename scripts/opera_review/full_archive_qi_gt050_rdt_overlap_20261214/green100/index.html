@@ -1,0 +1,37 @@
+<!doctype html><html lang="it"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>OPERA · 100 confronti</title>
+<style>
+*{box-sizing:border-box}body{max-width:1530px;margin:auto;padding:16px;background:#f2f6f7;color:#173044;font:16px/1.45 system-ui}a{color:#006550}h1{font-size:clamp(22px,2.1vw,34px);margin:0}header,nav,footer{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin:8px 0}header a{margin-left:auto}button,select{background:white;border:1px solid #becdd3;color:inherit;border-radius:6px;padding:7px;font:inherit;max-width:100%;cursor:pointer}button:hover,button.active{background:#005e4b;color:white}main{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}section{min-width:0}article{position:relative;aspect-ratio:1}img{position:absolute;width:100%;inset:0;image-rendering:pixelated}h3{font-size:16px;margin:6px 0}small{display:block;color:#465964}i{display:inline-block;width:11px;height:11px;margin:0 3px}aside{background:white;border-radius:10px;padding:10px 14px}#warning{color:#983711}input{accent-color:#007353;vertical-align:middle}.bar{height:11px;margin:9px 0 3px}.scale{display:flex;justify-content:space-between;font-size:14px}#clock{font-variant-numeric:tabular-nums} @media(max-width:750px){main{grid-template-columns:1fr}section{max-width:480px;width:100%;margin:auto}}
+</style>
+<header><h1>OPERA e SEVIRI · 100 confronti</h1><a href="metodo.html">Metodo e limiti</a><a href="../audit_5340/smoothing/index.html">Prova smoothing</a></header>
+<small>Ordine per massima area comune radar–RDT nel ritaglio. I tre pannelli mostrano lo stesso luogo allo stesso istante.</small>
+<nav><button id="prev">←</button><select id="event" aria-label="Evento"></select><button id="next">→</button><button id="random">Casuale</button><strong id="clock"></strong><span id="loc"></span></nav>
+<aside><nav><button id="play">▶ Riproduci</button><span id="steps"></span><label>Sfondo <select id="bg"><option value="ir">IR 10.8</option><option value="wv">WV 6.2 − IR 10.8</option></select></label><label>Opacità <input id="alpha" type="range" min="0" max="100" value="32"><b id="val">32%</b></label></nav>
+<main><section><h3>Radiometria</h3><article><img id="clean" alt="Radiometria senza radar"></article><div id="bar" class="bar"></div><div class="scale" id="units"></div></section>
+<section><h3>+ OPERA · QI &gt; 0,5 · senza smoothing</h3><article><img id="base" alt=""><img id="field" style="opacity:.32" alt="Riflettività in verde"></article><div class="bar" style="background:linear-gradient(to right,#daffd6,#97f89e,#3fed6c,#00b945,#00662b,#00351c,#001407)"></div><div class="scale"><span>−32</span><span>0</span><span>20</span><span>40</span><span>60</span><span>95</span><span>327,5</span></div><small>Scala a tratti in dBZ · colori a opacità piena</small></section>
+<section><h3>WV–IR · contorni RDT e radar 50/40</h3><article><img id="ref" alt="Riferimento con contorni"></article><div class="bar" style="background:linear-gradient(to right,#2166ac,white,#b2182b)"></div><div class="scale"><span>−5 K</span><span>0</span><span>+5 K</span></div><small><i style="background:#3b82f6"></i>Nube fredda <i style="background:#fae014"></i>Sviluppo <i style="background:#ff8800"></i>Maturità/decadimento <i style="background:#eb0055"></i>OT <i style="background:#00b050"></i>Radar</small></section></main>
+<p><b id="range"></b> <span id="warning"></span></p><small>Un punto senza verde può avere QI insufficiente, eco sotto sensibilità o dati mancanti. Non indica automaticamente assenza di convezione.</small></aside>
+<footer><a id="movie">Apri MP4 · IR al 32% di opacità radar</a><a id="orig">Video di archivio</a><a id="source">Dati e sorgenti</a><a href="selection.json">Selezione</a></footer>
+<script src="cases.js"></script><script>
+const $=id=>document.getElementById(id),sel=$('event'),pad=n=>String(n).padStart(3,'0')
+let i=0,j=0,timer=null,seq=0
+cases.forEach((v,k)=>sel.add(new Option(pad(k+1)+' · '+v.id+' · '+v.area+' km²',k)))
+function pause(){clearInterval(timer);timer=null;$('play').textContent='▶ Riproduci'}
+function display(){
+let v=cases[i],r=v.rows[j],p=pad(i+1)+'/'+j,b=$('bg').value,k=++seq
+let imgs=[p+b+'.png',p+'z.png',p+'ref.png'].map(s=>{let im=new Image();im.src=s;return im})
+Promise.all(imgs.map(im=>im.decode())).then(()=>{if(k!==seq)return
+$('clean').src=$('base').src=imgs[0].src;$('field').src=imgs[1].src;$('ref').src=imgs[2].src
+$('clock').textContent=r[0].slice(0,16).replace('T',' ')+' UTC'
+$('range').textContent=r[4]?'Estremi nel ritaglio   '+r[1].toLocaleString('it')+' … '+r[2].toLocaleString('it')+' dBZ.':'Nessun eco idoneo.'
+$('warning').textContent=r[3]?'Valori anomali oltre 95 dBZ inclusi solo nella prova.':''
+$('bar').style.background=b=='ir'?'linear-gradient(to right,white,black)':'linear-gradient(to right,#2166ac,white,#b2182b)'
+$('units').innerHTML=b=='ir'?'<span>200 K</span><span>235 K</span><span>270 K</span>':'<span>−5 K</span><span>0</span><span>+5 K</span>'
+Array.from($('steps').children).forEach((a,h)=>a.classList.toggle('active',h==j))})}
+function go(n){pause();i=(n+cases.length)%cases.length;sel.selectedIndex=i;j=0;let v=cases[i];location.hash=pad(i+1);$('loc').textContent=v.loc
+$('movie').href=pad(i+1)+'/video.mp4';$('orig').href='../render/videos/'+v.id+'.mp4';$('source').href=v.id+'.json'
+$('steps').replaceChildren();v.rows.forEach((r,h)=>{let a=document.createElement('button');a.textContent=r[0].slice(11,16);a.onclick=()=>{pause();j=h;display()};$('steps').append(a)});display()}
+sel.onchange=()=>go(sel.selectedIndex);$('next').onclick=()=>go(i+1);$('prev').onclick=()=>go(i-1);$('random').onclick=()=>go(i+1+Math.floor(Math.random()*99));$('bg').onchange=display
+$('alpha').oninput=e=>{$('field').style.opacity=e.target.value/100;$('val').textContent=e.target.value+'%'}
+$('play').onclick=()=>{if(timer)return pause();$('play').textContent='Ⅱ Pausa';timer=setInterval(()=>{j=(j+1)%6;display()},500)}
+go((Number(location.hash.slice(1))||1)-1)
+</script></html>
