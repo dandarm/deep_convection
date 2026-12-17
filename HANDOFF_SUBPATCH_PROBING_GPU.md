@@ -4,6 +4,7 @@ Documento operativo per proseguire l'esplorazione dal punto esatto raggiunto su 
 
 > **Letture obbligatorie prima di toccare codice:** seguire sempre `AGENTS.md` (invarianti dei dati SEVIRI a 7 canali, backbone congelato nel probing principale, niente pesi binari / Zarr / MP4 su Git).
 > Per la specifica matematica completa del nuovo decoder leggere [`docs/SUBPATCH_3D_DECODER.md`](docs/SUBPATCH_3D_DECODER.md).
+> Per i risultati dell'ablazione Zero-Backbone e la roadmap decisionale verso il target radar **OPERA** (Modello A vs Modello B) leggere [`docs/ROADMAP_CLOUD_PRODUCTS_TO_OPERA.md`](docs/ROADMAP_CLOUD_PRODUCTS_TO_OPERA.md).
 
 ---
 
