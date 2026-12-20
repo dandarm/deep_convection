@@ -191,85 +191,81 @@ def render_clip_frames(
 
         fig, axes = plt.subplots(1, 4, figsize=(19.2, 5.4), facecolor="#f8fafc")
 
-        # Panel 1: Before (diagnostic: IR 10.8 + BTD>=-3K + legacy Mask D) or BTD (-25..+3 K)
-        ax0 = axes[0]
-        if is_diagnostic and legacy_d is not None:
-            ax0.imshow(ir, origin="upper", interpolation="nearest", cmap="gray_r", vmin=205, vmax=285)
-            if np.any(btd >= -3.0):
-                ax0.contour((btd >= -3.0).astype(float), levels=[0.5], colors=["#e879f9"], linewidths=0.8, alpha=0.85)
-            if legacy_d[i].any():
-                ax0.contour(legacy_d[i].astype(float), levels=[0.5], colors=["#00e676"], linewidths=1.3)
-            ax0.set_title(
-                f"PRIMA: IR 10.8 + Maschera D\n(QI>0.5, 50/40 · {int(legacy_d[i].sum())} px)",
-                fontsize=10, fontweight="bold", color="#991b1b",
-            )
-        else:
-            im0 = ax0.imshow(btd, origin="upper", interpolation="nearest", cmap=BTD_CMAP, vmin=BTD_VMIN, vmax=BTD_VMAX)
-            cbar0 = fig.colorbar(im0, ax=ax0, fraction=0.044, pad=0.025)
-            cbar0.set_ticks([-25, -15, -8, -3, 0, 3])
-            cbar0.ax.tick_params(labelsize=7.5)
-            cbar0.set_label("K", fontsize=7.5, labelpad=2)
-            ax0.set_title(
-                f"WV 6.2 − IR 10.8 (-25..+3 K)\nmax={np.nanmax(btd):+.1f} K",
-                fontsize=10, fontweight="bold", color="#0f172a",
-            )
-        ax0.set_xticks([]); ax0.set_yticks([])
-
-        # Panel 2: IR 10.8 + DBZH (5..75 dBZ)
-        ax1 = axes[1]
-        ax1.imshow(ir, origin="upper", interpolation="nearest", cmap="gray_r", vmin=205, vmax=285)
-        z_show = raw_z[i] if (is_diagnostic and raw_z is not None) else np.where(valid[i] & (zmax[i] >= 0), zmax[i], np.nan)
-        z_plot = np.where(np.isfinite(z_show) & (z_show >= 5.0), z_show, np.nan)
-        im1 = ax1.imshow(z_plot, origin="upper", interpolation="nearest", cmap=DBZH_COLORS, norm=DBZH_NORM, alpha=0.84)
-        cbar1 = fig.colorbar(im1, ax=ax1, fraction=0.044, pad=0.025, ticks=[10, 20, 30, 40, 50, 60])
-        cbar1.ax.tick_params(labelsize=7.5)
-        cbar1.set_label("dBZ", fontsize=7.5, labelpad=2)
-        ttl_z = "Radar grezzo DBZH su IR 10.8\n(senza filtro QI/clutter)" if is_diagnostic else "DBZH valido (3×3) su IR 10.8\n(QI>0.2, post-QC clutter)"
-        ax1.set_title(ttl_z, fontsize=10, fontweight="bold", color="#0f172a")
-        ax1.set_xticks([]); ax1.set_yticks([])
-
-        # Panel 3: Explicit tri-state valid_mask & QC status
-        ax2 = axes[2]
-        ax2.imshow(status[i], origin="upper", interpolation="nearest", cmap=STATUS_COLORS, norm=STATUS_NORM)
-        n_lqi = int((status[i] == STATUS_LOW_QI_MASKED).sum())
-        n_clu = int((status[i] == STATUS_CLUTTER_MASKED).sum())
-        n_det = int((status[i] == STATUS_DETECTED_VALID).sum())
-        ax2.set_title(f"Validità tri-stato + QC\nval={n_det:,} · lowQI={n_lqi:,} · clut={n_clu:,}", fontsize=10, fontweight="bold", color="#0f172a")
-        ax2.set_xticks([]); ax2.set_yticks([])
-
-        # Panel 4: AFTER — IR 10.8 background + Soft Target [35,50] + Z>=40 cyan + BTD>=-3K magenta
-        ax3 = axes[3]
-        ax3.imshow(ir, origin="upper", interpolation="nearest", cmap="gray_r", vmin=205, vmax=285)
-        if np.any(btd >= -3.0):
-            ax3.contour((btd >= -3.0).astype(float), levels=[0.5], colors=["#e879f9"], linewidths=0.8, alpha=0.85)
+        c40 = valid[i] & np.isfinite(zmax[i]) & (zmax[i] >= 40.0)
         soft_show = np.where(valid[i] & np.isfinite(soft[i]) & (soft[i] > 0.05), soft[i], np.nan)
-        ax3.imshow(soft_show, origin="upper", interpolation="nearest", cmap=SOFT_ALPHA_CMAP, vmin=0.0, vmax=1.0)
-        # Attach colorbar using opaque companion ScalarMappable so [0, 1] scale is crisp
+        soft_hi = valid[i] & np.isfinite(soft[i]) & (soft[i] >= 0.30)
+        n_c40 = int(c40.sum())
+
+        # Panel 1 (ALWAYS): IR 10.8 (205-285 K) + optimized radar mask (Soft [35,50] + Z>=40 cyan)
+        ax0 = axes[0]
+        ax0.imshow(ir, origin="upper", interpolation="nearest", cmap="gray_r", vmin=205, vmax=285)
+        ax0.imshow(soft_show, origin="upper", interpolation="nearest", cmap=SOFT_ALPHA_CMAP, vmin=0.0, vmax=1.0)
         sm_soft = plt.cm.ScalarMappable(cmap=SOFT_CMAP, norm=Normalize(0.0, 1.0))
         sm_soft.set_array([])
-        cbar3 = fig.colorbar(sm_soft, ax=ax3, fraction=0.044, pad=0.025, ticks=[0.0, 0.25, 0.5, 0.75, 1.0])
-        cbar3.ax.tick_params(labelsize=7.5)
-        cbar3.set_label("soft", fontsize=7.5, labelpad=2)
-        c40 = valid[i] & np.isfinite(zmax[i]) & (zmax[i] >= 40.0)
+        cbar0 = fig.colorbar(sm_soft, ax=ax0, fraction=0.044, pad=0.025, ticks=[0.0, 0.25, 0.5, 0.75, 1.0])
+        cbar0.ax.tick_params(labelsize=7.5)
+        cbar0.set_label("soft", fontsize=7.5, labelpad=2)
         if c40.any():
-            ax3.contour(c40.astype(float), levels=[0.5], colors=["#00f5d4"], linewidths=1.1)
-        # Parallax arrow in top-right corner showing expected (unapplied) displacement for 12 km cloud top
-        ax3.annotate(
+            ax0.contour(c40.astype(float), levels=[0.5], colors=["#00f5d4"], linewidths=1.1)
+        ax0.annotate(
             "",
             xy=(cs - 22 + arr_dx * 6, 30 + arr_dy * 6),
             xytext=(cs - 22, 30),
             arrowprops=dict(arrowstyle="->", color="#f8fafc", lw=2.0),
         )
-        ax3.text(
+        ax0.text(
             cs - 7, 10,
             f"parallasse attesa 12km\n(non applicata): dy={arr_dy:+.1f}, dx={arr_dx:+.1f} px",
             color="white", fontsize=7.1, ha="right", va="top",
             bbox=dict(boxstyle="round,pad=0.22", fc="#0f172a", alpha=0.80, ec="#94a3b8", lw=0.6),
         )
-        ax3.set_title(
-            f"DOPO: IR 10.8 + Soft [35,50] + Z≥40\n(QI>0.2, post-QC · {int(c40.sum())} px)",
-            fontsize=10, fontweight="bold", color="#065f46",
+        ttl0 = f"IR 10.8 + Maschera ottimizzata\nSoft [35,50] + Z≥40 ({n_c40} px)"
+        if is_diagnostic and legacy_d is not None:
+            ttl0 += f" · PRIMA D: {int(legacy_d[i].sum())} px"
+        ax0.set_title(ttl0, fontsize=10, fontweight="bold", color="#065f46")
+        ax0.set_xticks([]); ax0.set_yticks([])
+
+        # Panel 2 (ALWAYS): WV 6.2 - IR 10.8 (-25..+3 K) + optimized radar mask contours
+        ax1 = axes[1]
+        im1 = ax1.imshow(btd, origin="upper", interpolation="nearest", cmap=BTD_CMAP, vmin=BTD_VMIN, vmax=BTD_VMAX)
+        cbar1 = fig.colorbar(im1, ax=ax1, fraction=0.044, pad=0.025)
+        cbar1.set_ticks([-25, -15, -8, -3, 0, 3])
+        cbar1.ax.tick_params(labelsize=7.5)
+        cbar1.set_label("K", fontsize=7.5, labelpad=2)
+        if soft_hi.any():
+            ax1.contour(soft_hi.astype(float), levels=[0.5], colors=["#fde047"], linewidths=0.8, alpha=0.9)
+        if c40.any():
+            ax1.contour(c40.astype(float), levels=[0.5], colors=["#00f5d4"], linewidths=1.2)
+        ax1.set_title(
+            f"WV 6.2 − IR 10.8 (-25..+3 K) + Z≥40\nBTD max={np.nanmax(btd):+.1f} K",
+            fontsize=10, fontweight="bold", color="#0f172a",
         )
+        ax1.set_xticks([]); ax1.set_yticks([])
+
+        # Panel 3 (ALWAYS): DBZH (5..75 dBZ) on IR 10.8 (+ dashed lime legacy Mask D on diagnostic cases)
+        ax2 = axes[2]
+        ax2.imshow(ir, origin="upper", interpolation="nearest", cmap="gray_r", vmin=205, vmax=285)
+        z_show = raw_z[i] if (is_diagnostic and raw_z is not None) else np.where(valid[i] & (zmax[i] >= 0), zmax[i], np.nan)
+        z_plot = np.where(np.isfinite(z_show) & (z_show >= 5.0), z_show, np.nan)
+        im2 = ax2.imshow(z_plot, origin="upper", interpolation="nearest", cmap=DBZH_COLORS, norm=DBZH_NORM, alpha=0.84)
+        cbar2 = fig.colorbar(im2, ax=ax2, fraction=0.044, pad=0.025, ticks=[10, 20, 30, 40, 50, 60])
+        cbar2.ax.tick_params(labelsize=7.5)
+        cbar2.set_label("dBZ", fontsize=7.5, labelpad=2)
+        if is_diagnostic and legacy_d is not None and legacy_d[i].any():
+            ax2.contour(legacy_d[i].astype(float), levels=[0.5], colors=["#00e676"], linewidths=1.1, linestyles="--")
+        ttl_z = "Radar grezzo DBZH su IR 10.8\n(senza filtro QI/clutter)" if is_diagnostic else "DBZH valido (3×3) su IR 10.8\n(QI>0.2, post-QC)"
+        if is_diagnostic and legacy_d is not None:
+            ttl_z = "DBZH grezzo su IR 10.8\n(senza filtro) + tratteggio Maschera D"
+        ax2.set_title(ttl_z, fontsize=10, fontweight="bold", color="#0f172a")
+        ax2.set_xticks([]); ax2.set_yticks([])
+
+        # Panel 4 (ALWAYS): Explicit tri-state valid_mask & QC status
+        ax3 = axes[3]
+        ax3.imshow(status[i], origin="upper", interpolation="nearest", cmap=STATUS_COLORS, norm=STATUS_NORM)
+        n_lqi = int((status[i] == STATUS_LOW_QI_MASKED).sum())
+        n_clu = int((status[i] == STATUS_CLUTTER_MASKED).sum())
+        n_det = int((status[i] == STATUS_DETECTED_VALID).sum())
+        ax3.set_title(f"Validità tri-stato + QC\nval={n_det:,} · lowQI={n_lqi:,} · clut={n_clu:,}", fontsize=10, fontweight="bold", color="#0f172a")
         ax3.set_xticks([]); ax3.set_yticks([])
 
         cid = str(row["clip_id"])
@@ -288,11 +284,11 @@ def render_clip_frames(
             Patch(fc="#dc2626", label="clutter (mascherato)"),
             Patch(fc="#a855f7", label="anomalo >75 dBZ"),
             Patch(fc="#334155", label="nodata"),
-            Line2D([0], [0], color="#00f5d4", lw=1.8, label="contorno Z≥40 dBZ"),
-            Line2D([0], [0], color="#e879f9", lw=1.5, label="contorno BTD≥−3 K"),
+            Line2D([0], [0], color="#00f5d4", lw=1.8, label="Z≥40 dBZ (ottim.)"),
+            Line2D([0], [0], color="#fde047", lw=1.4, label="soft≥0.30"),
         ]
         if is_diagnostic and legacy_d is not None:
-            handles.append(Line2D([0], [0], color="#00e676", lw=1.8, label="Maschera D (PRIMA)"))
+            handles.append(Line2D([0], [0], color="#00e676", lw=1.6, ls="--", label="Maschera D (PRIMA)"))
         fig.legend(
             handles=handles,
             loc="lower center",
@@ -431,7 +427,7 @@ def write_gallery_html(
 <header>
   <h1>OPERA–SEVIRI Dataset v1 · Galleria di Verifica (Prima vs Dopo + Nuovi Esempi)</h1>
   <p>Validità tri-stato (QI &gt; 0.2, undetect valido, low-QI mascherato) · QC clutter climatologico train-only · Target Soft [35, 50] dBZ · Geometria di parallasse analitica MSG 9.5°E (non applicata alle immagini)</p>
-  <p style="margin-top:4px;font-size:12.5px;color:#94a3b8;">Pannelli: (1) PRIMA: IR 10.8 + Maschera D (casi diagnostici) oppure BTD WV6.2−IR10.8 a scala intera −25..+3 K (casi Val/Test) · (2) DBZH su IR 10.8 (205–285 K) · (3) Validità tri-stato + QC · (4) IR 10.8 + Soft [35,50] (giallo→rosso) + contorni Z≥40 (ciano) e BTD≥−3 K (magenta).</p>
+  <p style="margin-top:4px;font-size:12.5px;color:#94a3b8;">Layout identico su tutte le 34 clip: (1) IR 10.8 µm (205–285 K) + Maschera ottimizzata Soft [35,50] (giallo→rosso) e Z≥40 (ciano) · (2) WV 6.2 − IR 10.8 (−25..+3 K) + contorni Z≥40 (ciano) e soft≥0.30 (giallo) · (3) DBZH su IR 10.8 (nei casi diagnostici: grezzo + tratteggio verde Maschera D PRIMA) · (4) Validità tri-stato + QC.</p>
 </header>
 <main>
   <div class="kpis">
