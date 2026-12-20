@@ -203,23 +203,24 @@ def render_clip_frames(
         sm_soft = plt.cm.ScalarMappable(cmap=SOFT_CMAP, norm=Normalize(0.0, 1.0))
         sm_soft.set_array([])
         cbar0 = fig.colorbar(sm_soft, ax=ax0, fraction=0.044, pad=0.025, ticks=[0.0, 0.25, 0.5, 0.75, 1.0])
+        cbar0.ax.set_yticklabels(["≤35", "~40", "42.5", "~45", "≥50"])
         cbar0.ax.tick_params(labelsize=7.5)
-        cbar0.set_label("soft", fontsize=7.5, labelpad=2)
+        cbar0.set_label("dBZ eq. (soft 0–1)", fontsize=7.5, labelpad=2)
         if c40.any():
             ax0.contour(c40.astype(float), levels=[0.5], colors=["#00f5d4"], linewidths=1.1)
         ax0.annotate(
             "",
-            xy=(cs - 22 + arr_dx * 6, 30 + arr_dy * 6),
+            xy=(cs - 22 + arr_dx * 4, 30 + arr_dy * 4),
             xytext=(cs - 22, 30),
             arrowprops=dict(arrowstyle="->", color="#f8fafc", lw=2.0),
         )
         ax0.text(
             cs - 7, 10,
-            f"parallasse attesa 12km\n(non applicata): dy={arr_dy:+.1f}, dx={arr_dx:+.1f} px",
-            color="white", fontsize=7.1, ha="right", va="top",
+            f"parallasse attesa 12km (non applicata)\ndy={arr_dy:+.1f}, dx={arr_dx:+.1f} px · freccia ×4",
+            color="white", fontsize=7.0, ha="right", va="top",
             bbox=dict(boxstyle="round,pad=0.22", fc="#0f172a", alpha=0.80, ec="#94a3b8", lw=0.6),
         )
-        ttl0 = f"IR 10.8 + Maschera ottimizzata\nSoft [35,50] + Z≥40 ({n_c40} px)"
+        ttl0 = f"IR 10.8 + Maschera soft 35–50 dBZ\nZ≥40 ({n_c40} px)"
         if is_diagnostic and legacy_d is not None:
             ttl0 += f" · PRIMA D: {int(legacy_d[i].sum())} px"
         ax0.set_title(ttl0, fontsize=10, fontweight="bold", color="#065f46")
@@ -427,7 +428,7 @@ def write_gallery_html(
 <header>
   <h1>OPERA–SEVIRI Dataset v1 · Galleria di Verifica (Prima vs Dopo + Nuovi Esempi)</h1>
   <p>Validità tri-stato (QI &gt; 0.2, undetect valido, low-QI mascherato) · QC clutter climatologico train-only · Target Soft [35, 50] dBZ · Geometria di parallasse analitica MSG 9.5°E (non applicata alle immagini)</p>
-  <p style="margin-top:4px;font-size:12.5px;color:#94a3b8;">Layout identico su tutte le 34 clip: (1) IR 10.8 µm (205–285 K) + Maschera ottimizzata Soft [35,50] (giallo→rosso) e Z≥40 (ciano) · (2) WV 6.2 − IR 10.8 (−25..+3 K) + contorni Z≥40 (ciano) e soft≥0.30 (giallo) · (3) DBZH su IR 10.8 (nei casi diagnostici: grezzo + tratteggio verde Maschera D PRIMA) · (4) Validità tri-stato + QC.</p>
+  <p style="margin-top:4px;font-size:12.5px;color:#94a3b8;">Layout identico su tutte le 34 clip (ordinate per superficie Z≥40 dBZ decrescente): (1) IR 10.8 µm (205–285 K) + Maschera soft 35–50 dBZ (giallo→rosso, tacche in dBZ eq.) e Z≥40 (ciano); freccia parallasse ingrandita ×4 · (2) WV 6.2 − IR 10.8 (−25..+3 K) + contorni Z≥40 (ciano) e soft≥0.30 (giallo) · (3) DBZH su IR 10.8 (nei casi diagnostici: grezzo + tratteggio verde Maschera D PRIMA) · (4) Validità tri-stato + QC.</p>
 </header>
 <main>
   <div class="kpis">
@@ -451,7 +452,7 @@ def write_gallery_html(
   </div>
 
   <div class="panel">
-    <h2 style="margin:0 0 10px;font-size:16px;">Esplora i casi (Sezione A: 10 Prima/Dopo da green100 · Sezione B: 24 nuovi esempi Val/Test)</h2>
+    <h2 style="margin:0 0 10px;font-size:16px;">Esplora i casi (ordinati per area convettiva Z≥40 dBZ decrescente · 10 Prima/Dopo + 24 Val/Test)</h2>
     <div class="filters">
       <button data-f="all" class="active">Tutti ({len(cases_meta)})</button>
       <button data-f="before_after">Prima vs Dopo (10)</button>
@@ -581,12 +582,19 @@ def main() -> None:
         "clear_low": "CLEAR",
     }
     try:
+        def _area_km2(row: pd.Series, pos40_total: int) -> float:
+            y0, x0 = int(row["y_nu0"]), int(row["x_wl0"])
+            cos_z = float(np.nanmedian(geom_4ch[3, y0 : y0 + 224, x0 : x0 + 224]))
+            return float((pos40_total / 6.0) * (9.0 / max(cos_z, 0.25)))
+
         # Section A: 10 Before/After green100 cases
         diag_df = pd.read_csv(ddir / "manifests" / "diagnostic_before_after.csv")
         print(f"[Gallery] Rendering {len(diag_df)} Before/After diagnostic cases...", flush=True)
         for _, row in diag_df.iterrows():
             rel_dir = f"cases/{row['clip_id']}"
             fnames = render_clip_frames(row, ddir, reader, geom_4ch, gdir / rel_dir, is_diagnostic=True)
+            pos40_tot = int(row["new_pos40_px"])
+            area_km2 = _area_km2(row, pos40_tot)
             cases_meta.append(
                 {
                     "clip_id": str(row["clip_id"]),
@@ -595,9 +603,12 @@ def main() -> None:
                     "label": f"#{int(row['green100_idx']):03d} {row['event_id']}",
                     "title": f"PRIMA/DOPO #{int(row['green100_idx']):03d} — {row['event_id']} ({row['start_time'][:16]} UTC)",
                     "meta": (
-                        f"legacy_D={int(row['legacy_mask_d_px'])} px → new≥40={int(row['new_pos40_px'])} px | "
-                        f"lowQI={int(row['new_low_qi_masked_px']):,} | clut={int(row['new_clutter_masked_px']):,}"
+                        f"Area Z≥40 ≈ {area_km2:,.0f} km²/frame | legacy_D={int(row['legacy_mask_d_px'])} px → "
+                        f"new≥40={pos40_tot} px | lowQI={int(row['new_low_qi_masked_px']):,} | clut={int(row['new_clutter_masked_px']):,}"
                     ),
+                    "area_km2": round(area_km2, 1),
+                    "pos40_px": pos40_tot,
+                    "cold_frac": float(row.get("cold_frac", 0.0)),
                     "dir": rel_dir,
                     "frames": fnames,
                 }
@@ -611,6 +622,9 @@ def main() -> None:
                 rel_dir = f"cases/{row['clip_id']}"
                 fnames = render_clip_frames(row, ddir, reader, geom_4ch, gdir / rel_dir, is_diagnostic=False)
                 reg = str(row["regime"])
+                pos40_tot = int(row["pos40_px"])
+                cold_f = float(row["cold_frac"])
+                area_km2 = _area_km2(row, pos40_tot)
                 cases_meta.append(
                     {
                         "clip_id": str(row["clip_id"]),
@@ -619,9 +633,12 @@ def main() -> None:
                         "label": f"{row['split'].upper()} · {row['start_time'][:16]}",
                         "title": f"{row['clip_id']} ({reg}, {row['center_lat']:.1f}°N {row['center_lon']:.1f}°E)",
                         "meta": (
-                            f"pos40={int(row['pos40_px'])} px | cold={100*float(row['cold_frac']):.0f}% | "
-                            f"lowQI={int(row['low_qi_px']):,} | clut={int(row['clutter_px']):,}"
+                            f"Area Z≥40 ≈ {area_km2:,.0f} km²/frame | pos40={pos40_tot} px | "
+                            f"cold={100*cold_f:.0f}% | lowQI={int(row['low_qi_px']):,} | clut={int(row['clutter_px']):,}"
                         ),
+                        "area_km2": round(area_km2, 1),
+                        "pos40_px": pos40_tot,
+                        "cold_frac": cold_f,
                         "dir": rel_dir,
                         "frames": fnames,
                     }
@@ -629,6 +646,7 @@ def main() -> None:
     finally:
         reader.close()
 
+    cases_meta.sort(key=lambda c: (-c["area_km2"], -c["pos40_px"], -c["cold_frac"]))
     write_gallery_html(gdir, summary, cases_meta)
     print(f"[DONE] Gallery written to {gdir / 'index.html'} ({len(cases_meta)} cases)", flush=True)
 
