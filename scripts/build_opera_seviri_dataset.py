@@ -111,6 +111,7 @@ def _crop_iou(a: tuple[int, int], b: tuple[int, int], size: int) -> float:
 
 
 def _fast_auroc_ap(y_true: np.ndarray, y_score: np.ndarray) -> tuple[float, float, float]:
+    """Compute exact tie-grouped AUROC and Average Precision (matches scikit-learn)."""
     y_true = np.asarray(y_true, dtype=bool)
     y_score = np.asarray(y_score, dtype=np.float64)
     n_pos = int(y_true.sum())
@@ -118,11 +119,17 @@ def _fast_auroc_ap(y_true: np.ndarray, y_score: np.ndarray) -> tuple[float, floa
     if n_pos == 0 or n_neg == 0:
         return float("nan"), float("nan"), float("nan")
     order = np.argsort(-y_score, kind="mergesort")
+    y_score_s = y_score[order]
     y_s = y_true[order]
-    tp = np.cumsum(y_s)
-    fp = np.cumsum(~y_s)
-    auroc = float(np.trapezoid(tp / n_pos, fp / n_neg)) if hasattr(np, "trapezoid") else float(np.trapz(tp / n_pos, fp / n_neg))
-    ap = float((tp / np.arange(1, len(y_s) + 1))[y_s].sum() / n_pos)
+    distinct_idx = np.r_[np.flatnonzero(np.diff(y_score_s)), len(y_s) - 1]
+    tp = np.cumsum(y_s)[distinct_idx]
+    fp = (distinct_idx + 1) - tp
+    tpr = np.r_[0.0, tp / n_pos]
+    fpr = np.r_[0.0, fp / n_neg]
+    auroc = float(np.trapezoid(tpr, fpr)) if hasattr(np, "trapezoid") else float(np.trapz(tpr, fpr))
+    recall = tpr
+    precision = tp / (tp + fp)
+    ap = float(np.sum((recall[1:] - recall[:-1]) * precision))
     return auroc, ap, float(n_pos / len(y_true))
 
 
@@ -904,6 +911,8 @@ def main() -> None:
         pos = df[df["regime"] == "convective_positive"]
         return {
             "count": len(df),
+            "distinct_dates": int(df["start_time"].astype(str).str[:10].nunique()),
+            "distinct_start_times": int(df["start_time"].astype(str).nunique()),
             "regimes": df["regime"].value_counts().to_dict(),
             "alpine_all_frac": round(float(df["is_alpine"].mean()), 4),
             "alpine_pos_frac": round(float(pos["is_alpine"].mean()), 4) if len(pos) else 0.0,

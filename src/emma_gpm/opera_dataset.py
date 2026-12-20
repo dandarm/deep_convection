@@ -11,6 +11,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Mapping, Sequence
+import warnings
 
 import numpy as np
 import pandas as pd
@@ -644,6 +645,7 @@ def build_clip_opera_targets(
     soft_low_dbz: float = 35.0,
     soft_high_dbz: float = 50.0,
     soft_sigma_km: float = 5.0,
+    soft_min_coverage: float = 0.75,
     valid_frac_min: float = 0.5,
     include_legacy_mask_d: bool = False,
 ) -> dict[str, np.ndarray]:
@@ -729,7 +731,7 @@ def build_clip_opera_targets(
             high_dbz=soft_high_dbz,
             sigma_km=soft_sigma_km,
             cell_km=2.0,
-            min_coverage=0.75,
+            min_coverage=soft_min_coverage,
         )
 
         sub_st = st2[rr_f, cc_f]
@@ -826,8 +828,10 @@ class OperaSeviriDataset:
     - ``pixel_values``: ``(16, 7, 224, 224)`` float32 in Kelvin (or globally normalized)
     - ``view_geometry``: ``(4, 224, 224)`` float32 ``[dp_y_px_per_km, dp_x_px_per_km, lat_norm, cos_zenith]``
     - ``radar_frame_indices``: int64 indices in ``0..15`` (e.g. ``[0, 3, 6, 9, 12, 15]``)
-    - ``valid_mask``: bool ``(16, 224, 224)`` (False on non-radar intermediate frames and invalid cells)
-    - ``soft_target``: float32 ``(16, 224, 224)`` (0 where invalid; always multiply loss by ``valid_mask``)
+    - ``valid_mask``: bool ``(16, 224, 224)`` (True on valid radar observations aligned with ``ord_1px != 255``; False on non-radar intermediate frames and invalid cells)
+    - ``soft_valid_mask``: bool ``(16, 224, 224)`` (subset of ``valid_mask`` where the spatially smoothed ``soft_target`` has sufficient Gaussian coverage)
+    - ``soft_target``: float32 ``(16, 224, 224)`` (0 where invalid; always multiply loss by ``soft_valid_mask``)
+    - ``soft_local``: float32 ``(16, 224, 224)`` (unsmoothed ``intensity_smoothstep(z_max_dbz, 35, 50)`` available on all ``valid_mask`` cells)
     - ``ord_1px`` / ``ord_3px``: int64 ``(16, 224, 224)`` in ``{0,1,2,3}`` or ``255`` (ignore_index)
     - ``z_max_dbz``: float32 ``(16, 224, 224)`` (0 where invalid)
     - ``qi_mean``: float32 ``(16, 224, 224)``
@@ -852,6 +856,14 @@ class OperaSeviriDataset:
         self.global_mean = global_mean
         self.global_std = global_std
         self.qi_threshold = float(qi_threshold)
+        if self.qi_threshold > 0.2 + 1e-6:
+            warnings.warn(
+                f"OperaSeviriDataset qi_threshold={self.qi_threshold} filters aggregated cell-mean "
+                "qi_mean at runtime, NOT native 2 km pixel QI. For a true native QI ablation, "
+                "re-materialize targets with build_clip_opera_targets(..., qi_min=...).",
+                UserWarning,
+                stacklevel=2,
+            )
         self.num_frames = int(num_frames)
         self.crop_size = int(crop_size)
         self._reader: SeviriZarrClipReader | None = None
@@ -905,18 +917,28 @@ class OperaSeviriDataset:
         if self.qi_threshold > 0.2 + 1e-6:
             v_sub = v_sub & ((st_sub == STATUS_UNDETECT_VALID) | (qi_sub > self.qi_threshold))
 
-        # Scatter valid targets onto the full 16-frame timeline without interpolation
+        # Scatter valid targets onto the full 16-frame timeline without interpolation.
+        # valid_mask tracks radar observation validity (aligned with ord_1px != 255 and z_max_dbz).
+        # soft_valid_mask tracks the stricter subset where smoothed soft_target is finite.
         valid_16 = np.zeros((self.num_frames, self.crop_size, self.crop_size), dtype=bool)
+        soft_valid_16 = np.zeros((self.num_frames, self.crop_size, self.crop_size), dtype=bool)
         soft_16 = np.zeros((self.num_frames, self.crop_size, self.crop_size), dtype=np.float32)
+        soft_local_16 = np.zeros((self.num_frames, self.crop_size, self.crop_size), dtype=np.float32)
         zmax_16 = np.zeros((self.num_frames, self.crop_size, self.crop_size), dtype=np.float32)
         qi_16 = np.zeros((self.num_frames, self.crop_size, self.crop_size), dtype=np.float32)
         o1_16 = np.full((self.num_frames, self.crop_size, self.crop_size), 255, dtype=np.int64)
         o3_16 = np.full((self.num_frames, self.crop_size, self.crop_size), 255, dtype=np.int64)
 
+        v_z = v_sub & np.isfinite(zmax_sub)
         v_soft = v_sub & np.isfinite(soft_sub)
-        valid_16[radar_idx] = v_soft
+        valid_16[radar_idx] = v_sub
+        soft_valid_16[radar_idx] = v_soft
         soft_16[radar_idx] = np.where(v_soft, np.clip(soft_sub, 0.0, 1.0), 0.0)
-        zmax_16[radar_idx] = np.where(v_sub & np.isfinite(zmax_sub), zmax_sub, 0.0)
+        soft_local_sub = np.zeros_like(zmax_sub, dtype=np.float32)
+        if v_z.any():
+            soft_local_sub[v_z] = intensity_smoothstep(zmax_sub[v_z], low_dbz=35.0, high_dbz=50.0)
+        soft_local_16[radar_idx] = soft_local_sub
+        zmax_16[radar_idx] = np.where(v_z, zmax_sub, 0.0)
         qi_16[radar_idx] = np.where(v_sub & np.isfinite(qi_sub), qi_sub, 0.0)
         o1_16[radar_idx] = np.where(v_sub, o1_sub, 255)
         o3_16[radar_idx] = np.where(v_sub, o3_sub, 255)
@@ -926,7 +948,9 @@ class OperaSeviriDataset:
             "view_geometry": view_geom,
             "radar_frame_indices": radar_idx,
             "valid_mask": valid_16,
+            "soft_valid_mask": soft_valid_16,
             "soft_target": soft_16,
+            "soft_local": soft_local_16,
             "z_max_dbz": zmax_16,
             "qi_mean": qi_16,
             "ord_1px": o1_16,

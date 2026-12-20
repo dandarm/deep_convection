@@ -253,3 +253,117 @@ def test_build_clip_opera_targets_preloaded_matches_file_slicing(tmp_path):
     out_ram = build_clip_opera_targets(paths, sub_map, preloaded_full_frames=full_frames)
     for k in out_file:
         assert np.array_equal(out_file[k], out_ram[k], equal_nan=True), f"Mismatch in {k}"
+
+
+def test_opera_seviri_dataset_decouples_valid_mask_and_soft_valid_mask_and_warns_on_runtime_qi(tmp_path):
+    from emma_gpm.opera_dataset import OperaSeviriDataset
+
+    sev_root = tmp_path / "seviri"
+    ds_root = tmp_path / "ds"
+    (ds_root / "manifests").mkdir(parents=True)
+    (ds_root / "targets" / "train").mkdir(parents=True)
+    day_dir = sev_root / "2022" / "20220701.zarr"
+    day_dir.parent.mkdir(parents=True)
+
+    T, H, W = 16, 16, 16
+    times = pd.date_range("2022-07-01 00:00:00", periods=T, freq="5min")
+    data = np.full((T, len(THERMAL_CHANNELS), H, W), 260.0, dtype=np.float32)
+    xr.Dataset(
+        {"seviri": (("time", "channel", "y", "x"), data)},
+        coords={
+            "time": times,
+            "channel": list(THERMAL_CHANNELS),
+            "y": np.linspace(1000.0, 0.0, H),
+            "x": np.linspace(0.0, 1000.0, W),
+        },
+    ).to_zarr(day_dir, consolidated=True)
+
+    np.savez_compressed(ds_root / "view_geometry.npz", geom_4ch=np.zeros((4, H, W), dtype=np.float32))
+
+    # 2 radar frames: one valid >=45 dBZ pixel with soft_target=NaN (insufficient Gaussian coverage)
+    ridx = np.array([0, 15], dtype=np.int64)
+    v_sub = np.ones((2, H, W), dtype=bool)
+    st_sub = np.full((2, H, W), STATUS_UNDETECT_VALID, dtype=np.uint8)
+    soft_sub = np.zeros((2, H, W), dtype=np.float16)
+    zmax_sub = np.full((2, H, W), -32.0, dtype=np.float16)
+    qi_sub = np.ones((2, H, W), dtype=np.float16)
+    o1_sub = np.zeros((2, H, W), dtype=np.uint8)
+    o3_sub = np.zeros((2, H, W), dtype=np.uint8)
+
+    st_sub[0, 5, 6] = STATUS_DETECTED_VALID
+    zmax_sub[0, 5, 6] = 45.0
+    qi_sub[0, 5, 6] = 0.4
+    o1_sub[0, 5, 6] = 2
+    o3_sub[0, 5, 6] = 2
+    soft_sub[0, 5, 6] = np.nan
+
+    np.savez_compressed(
+        ds_root / "targets" / "train" / "clip0.npz",
+        radar_frame_indices=ridx,
+        valid_mask=v_sub,
+        status=st_sub,
+        soft_target=soft_sub,
+        z_max_dbz=zmax_sub,
+        qi_mean=qi_sub,
+        ord_1px=o1_sub,
+        ord_3px=o3_sub,
+    )
+    pd.DataFrame(
+        [
+            {
+                "clip_id": "clip0",
+                "regime": "convective_positive",
+                "start_time": "2022-07-01T00:00:00",
+                "y_nu0": 0,
+                "x_wl0": 0,
+                "origin_y_native": 0,
+                "origin_x_native": 0,
+                "target_relpath": "targets/train/clip0.npz",
+            }
+        ]
+    ).to_csv(ds_root / "manifests" / "train.csv", index=False)
+
+    ds = OperaSeviriDataset(
+        ds_root / "manifests" / "train.csv", sev_root, ds_root, qi_threshold=0.2, num_frames=T, crop_size=H
+    )
+    try:
+        sample = ds[0]
+        assert sample["valid_mask"][0, 5, 6] is np.bool_(True)
+        assert sample["ord_1px"][0, 5, 6] == 2
+        assert sample["soft_valid_mask"][0, 5, 6] is np.bool_(False)
+        assert np.isclose(
+            sample["soft_local"][0, 5, 6],
+            intensity_smoothstep(np.array([45.0]), 35.0, 50.0)[0],
+            atol=1e-5,
+        )
+        # Non-radar intermediate frame must remain masked everywhere
+        assert not sample["valid_mask"][1].any()
+        assert not sample["soft_valid_mask"][1].any()
+    finally:
+        ds.close()
+
+    with pytest.warns(UserWarning, match="aggregated cell-mean qi_mean"):
+        ds_warn = OperaSeviriDataset(
+            ds_root / "manifests" / "train.csv", sev_root, ds_root, qi_threshold=0.5, num_frames=T, crop_size=H
+        )
+        ds_warn.close()
+
+
+def test_fast_auroc_ap_handles_ties_exactly():
+    import importlib.util
+    from pathlib import Path
+
+    script_path = Path(__file__).resolve().parents[1] / "scripts" / "build_opera_seviri_dataset.py"
+    spec = importlib.util.spec_from_file_location("build_opera_seviri_dataset", script_path)
+    mod = importlib.util.module_from_spec(spec)
+    assert spec is not None and spec.loader is not None
+    spec.loader.exec_module(mod)
+
+    auc1, ap1, prev1 = mod._fast_auroc_ap(np.array([1, 0, 1, 0]), np.array([1.0, 1.0, 0.0, 0.0]))
+    auc2, ap2, prev2 = mod._fast_auroc_ap(np.array([0, 1, 0, 1]), np.array([1.0, 1.0, 0.0, 0.0]))
+    assert np.isclose(auc1, 0.5) and np.isclose(ap1, 0.5) and np.isclose(prev1, 0.5)
+    assert np.isclose(auc2, 0.5) and np.isclose(ap2, 0.5) and np.isclose(prev2, 0.5)
+
+    auc3, ap3, _ = mod._fast_auroc_ap(np.array([1, 0, 1, 0]), np.array([2.0, 1.0, 1.0, 0.0]))
+    assert np.isclose(ap3, 5.0 / 6.0, atol=1e-12)
+    assert np.isclose(auc3, 0.875, atol=1e-12)

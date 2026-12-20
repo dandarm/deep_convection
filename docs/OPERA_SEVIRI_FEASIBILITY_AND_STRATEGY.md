@@ -115,7 +115,7 @@ Nei 35 eventi puliti (`non-persistent40`), la correlazione tra il tasso di raffr
 | `corr(-dIR_15m, Z >= 40 dBZ)` (35 puliti) | `-0.0517` | `-0.0468` | `+0.0218` | **`+0.0618`** | `+0.0539` |
 | `corr(BTD, Z >= 40 dBZ)` (35 puliti) | `0.1325` | `0.1511` | **`0.1680`** | `0.1560` | `0.1271` |
 
-Il raffreddamento esplosivo della sommità precede l'apice della riflettività radar al suolo di **15–30 minuti** (tempo di crescita delle idrometeore e *fall-out*), mentre `BTD` è massimo in fase sincrona. Guardare solo il fotogramma istantaneo nasconde questa relazione causale; viceversa, un modello spazio-temporale come **VideoMAE su 16 frame a 5 minuti (75 minuti)** è strutturalmente progettato per catturare sia l'ascesa rapida precedente sia la fase matura sincrona.
+Il raffreddamento della sommità precede leggermente il picco di riflettività radar negli eventi campionati, mentre `BTD` è massimo in fase sincrona. Va però interpretato con cautela: una correlazione di `+0.0618` su 35 eventi selezionati è **suggeritiva ma debole** e non dimostra di per sé una relazione causale isolata (concorrono avvezione, shear, inclinazione dell'updraft e tempi di scansione). Un modello spazio-temporale come **VideoMAE su 16 frame a 5 minuti (75 minuti)** resta comunque strutturalmente adatto a verificare se la storia recente a 5 minuti aggiunga skill oltre il solo istante sincrono.
 
 ### 3.6 Causa 6 — Prova quantitativa di apprendibilità (confronto mascherato vs non mascherato)
 
@@ -164,8 +164,8 @@ La soluzione adotta un codice di stato esplicito `uint8` (`STATUS_*` in `src/emm
 |---:|---|---|---|---|---|
 | `0` | Fuori dominio / `DBZH == nodata` / non finito | `False` | ignorato (`255`/`NaN`) | `0.0` | Assenza reale di misura radar. |
 | `1` | **`DBZH == undetect`** *(anche con `QIND == nodata`)* | **`True`** | **`0.0` (negativo valido)** | `1.0` | Confermato su 3.000.549/3.000.549 pixel: ignorarlo distruggerebbe tutti i cieli sereni e gli *hard negatives*. |
-| `2` | **`DBZH detected` con `QI > q_min` e `DBZH <= 75 dBZ`** | **`True`** | target (`soft` / ordinale) | `1.0` | Raccomandato **`q_min = 0.2`** (preserva ~67% degli echi `>= 40 dBZ` e massimizza `AP` e `FSS`); `q_min = 0.5` resta selezionabile a runtime via `OperaSeviriDataset(..., qi_threshold=0.5)` come ablazione. |
-| `3` | `DBZH detected` con `0 <= QI <= q_min` o `QIND` invalido | **`False`** | **mascherato** | `0.0` | **Mai trattare `low-QI detected` come `0` negativo:** contiene convezione profonda reale attenuata o ai bordi del composito. |
+| `2` | **`DBZH detected` con `QI > q_min` e `DBZH <= 75 dBZ`** | **`True`** | target (`soft` / ordinale) | `1.0` | Raccomandato **`q_min = 0.2`** (preserva più osservazioni nei sistemi convettivi estesi, pur includendo echi a qualità più incerta). **Attenzione:** `OperaSeviriDataset(..., qi_threshold=0.5)` a runtime filtra la media aggregata `qi_mean` della cella SEVIRI, **non** il `QI` nativo a 2 km (che richiede di rigenerare i target con `qi_min=0.5`). |
+| `3` | `DBZH detected` con `0 <= QI <= q_min` o `QIND` invalido | **`False`** | **mascherato** | `0.0` | **Mai trattare `low-QI detected` come `0` negativo.** La temperatura IR fredda rende plausibile che una quota rilevante corrisponda a convezione reale, ma non convalida in modo indipendente la riflettività misurata sotto la nube. |
 | `4` | Pixel incluso nella mappa di clutter climatologico o *stuck* | **`False`** | **mascherato** | `0.0` | Elimina torri alpine, raggi spuri e dischi bloccati anche quando `QI = 1.0`. |
 | `5` | `DBZH > 75 dBZ` o `DBZH < -100 dBZ` | **`False`** | **mascherato** | `0.0` | Echi anomali / codici non fisici (più conservativo del vecchio limite `95 dBZ`). |
 | `6` | `DBZH == undetect` circondato da `> 50%` di `nodata` (finestra `11×11` a 2 km) | **`False`** | **mascherato** | `0.0` | Protegge i bordi ciechi del composito (es. limiti su mare/confini esterni) da falsi negativi `0`. |
@@ -188,15 +188,15 @@ L'audit di `001` e `002` mostra che **`QI = 1.0` non protegge dal clutter stazio
 La vecchia Maschera D combinava tre scelte rigide che frammentavano i bersagli: soglia di seme `>= 50 dBZ` (che elimina il `55%` delle celle valide `40–49 dBZ`), filtro `QI > 0.5` e smoothing gaussiano con soglia binaria `0.5` (che erode il `18.7%` dei nuclei `>= 50 dBZ`). La nuova pipeline proietta i `3×3` sotto-pixel nativi OPERA dentro ciascun pixel SEVIRI (richiedendo copertura sub-pixel valida `>= 0.5`) e costruisce **tre teste complementari**:
 
 1. **Testa primaria — Target *soft* continuo d'intensità (`soft_target`, `[0, 1]`):**
-   - applica una funzione cubica *smoothstep* sulla riflettività nativa 2 km valida: `0.0` per `Z <= 35 dBZ`, transizione liscia fino a `0.5` a `42.5 dBZ`, `1.0` per `Z >= 50 dBZ`;
-   - esegue una **convoluzione gaussiana normalizzata per la copertura valida** (`sigma = 5.0 km`, `min_coverage = 0.75`), escludendo **sia dal numeratore sia dal denominatore** tutti i pixel `low-QI`, `clutter`, `anomalous` e `nodata`;
-   - **perché funziona:** preserva ogni cella convettiva tra 35 e 49 dBZ senza dipendere da un seme 50 dBZ, non diluisce i nuclei reali adiacenti a zone `low-QI` e assorbe naturalmente 1–2 pixel di incertezza di collocazione/parallasse.
+   - applica una funzione cubica *smoothstep* sulla riflettività nativa 2 km valida: `0.0` per `Z <= 35 dBZ`, transizione liscia fino a `0.5` a `42.5 dBZ` (solo *prima* dello smoothing spaziale; dopo media/gaussiana `0.5` può derivare da un mix di echi deboli e forti), `1.0` per `Z >= 50 dBZ`. **Non è una probabilità**, bensì un indice continuo di intensità/estensione convettiva locale;
+   - esegue una **convoluzione gaussiana normalizzata per la copertura valida** (`sigma = 5.0 km`, `min_coverage = 0.75` in v1, parametrizzato come `soft_min_coverage` in `build_clip_opera_targets` per v1.1), escludendo **sia dal numeratore sia dal denominatore** tutti i pixel `low-QI`, `clutter`, `anomalous` e `nodata`;
+   - **compromesso di copertura (Sezione 5.3C):** `min_coverage = 0.75` rende più prudente la stima spaziale ma esclude il `47–59%` dei pixel-frame `>= 40 dBZ` da `soft_target`; per questo il loader separa **`valid_mask`** (validità radar piena, allineata a `ord_1px`) da **`soft_valid_mask`** (subset dove `soft_target` è finito) e fornisce anche **`soft_local`** (smoothstep non smussato su `z_max_dbz`, disponibile sul `100%` di `valid_mask`).
 2. **Testa secondaria — Classificazione multi-soglia ordinale a doppia scala (`ord_1px` e `ord_3px`):**
    - classi `uint8`: `0` (`< 35 dBZ`), `1` (`35–40 dBZ`), `2` (`40–50 dBZ`), `3` (`>= 50 dBZ`), `255` (`ignore_index` per ogni cella non valida);
    - `ord_1px` valuta il massimo valido sub-pixel `3×3` nella cella SEVIRI (localizzazione precisa);
    - `ord_3px` applica un max-pool `3×3` (`~14 km`) sui soli pixel validi per fornire un gradiente stabile rispetto alla parallasse residua delle nubi più alte.
 3. **Testa ausiliaria — Riflettività continua (`z_max_dbz`, `z_p90_dbz`) e `qi_mean`:**
-   - permette una loss di regressione Huber mascherata anche nella fascia stratiforme/di innesco (`20–35 dBZ`) e abilita ablazioni esatte di soglia (`QI > 0.5` vs `QI > 0.2`) senza rigenerare il dataset.
+   - permette una loss di regressione Huber mascherata anche nella fascia stratiforme/di innesco (`20–35 dBZ`). *(Nota: `qi_mean` è la media dei QI dei sotto-pixel già accettati e non conserva la coppia `(Z, QI)` individuale; un'ablazione esatta `QI > 0.5` richiede rigenerazione con `qi_min=0.5`.)*
 
 ### 4.4 Intervento 4 — Gestione esplicita della parallasse senza alterare il backbone SSL
 
@@ -228,7 +228,7 @@ In coerenza con il pretraining SSL e con il *lead–lag* fisico di `+15 / +30 mi
 
 ## 5. Dataset Operativo Costruito (`opera_seviri_dataset_v1_20261220`)
 
-Tutte le strategie della Sezione 4 sono state implementate in [`src/emma_gpm/opera_dataset.py`](../src/emma_gpm/opera_dataset.py) (coperto da 7 unit test in [`tests/test_opera_dataset.py`](../tests/test_opera_dataset.py)), costruite tramite [`scripts/build_opera_seviri_dataset.py`](../scripts/build_opera_seviri_dataset.py) e visualizzate con [`scripts/render_opera_dataset_gallery.py`](../scripts/render_opera_dataset_gallery.py). I dati restano fuori da Git in:
+Tutte le strategie della Sezione 4 sono state implementate in [`src/emma_gpm/opera_dataset.py`](../src/emma_gpm/opera_dataset.py) (coperto da 9 unit test in [`tests/test_opera_dataset.py`](../tests/test_opera_dataset.py)), costruite tramite [`scripts/build_opera_seviri_dataset.py`](../scripts/build_opera_seviri_dataset.py) e visualizzate con [`scripts/render_opera_dataset_gallery.py`](../scripts/render_opera_dataset_gallery.py). I dati restano fuori da Git in:
 
 - **Root dataset v1:** [`E:/Datasets/Deep_convection/processed/opera_seviri_dataset_v1_20261220/`](file:///E:/Datasets/Deep_convection/processed/opera_seviri_dataset_v1_20261220/)
 - **Galleria interattiva completa (34 casi):** [`gallery/index.html`](file:///E:/Datasets/Deep_convection/processed/opera_seviri_dataset_v1_20261220/gallery/index.html)
@@ -248,15 +248,15 @@ L'ispezione visiva di `clutter_map_overview.png` conferma la rimozione pulita de
 
 ### 5.2 Composizione reale degli split (embargo 48 h, zero leakage RDT)
 
-| Split | Periodo (giorni overlap) | Clip totali (quota) | `conv_pos` / `hard_neg` / `strat` / `clear` | Alpi (`all` / `pos`) | `valid_frac` media | `pos40_px` | `low_qi_px` mascherati | `clutter_px` mascherati | Anni |
-|---|---|---:|---|---:|---:|---:|---:|---:|---|
-| **`train`** | `2022-05-01 .. 2022-08-22` (`110 gg`, usati `63`) | **800 / 800** (`100%`) | `320 / 240 / 160 / 80` | `1.0%` / **`2.5%`** | `0.7294` | `374.493` | `12.520.901` | `541.292` | `2022: 800` |
-| *Embargo 1* | `2022-08-23 .. 2022-08-24` (48 h) | — | — | — | — | — | — | — | — |
-| **`validation`** | `2022-08-25 .. 2022-09-11` (`18 gg`, usati `12`) | **180 / 180** (`100%`) | `72 / 54 / 36 / 18` | `0.6%` / **`1.4%`** | `0.6961` | `85.228` | `2.804.190` | `124.722` | `2022: 180` |
-| *Embargo 2* | `2022-09-12 .. 2022-09-13` (48 h) | — | — | — | — | — | — | — | — |
-| **`test`** | `2022-09-15 .. 2022-09-30` + `2023-09-05 .. 2023-09-10` (`22 gg`, usati `14`) | **180 / 180** (`100%`) | `72 / 54 / 36 / 18` | `1.7%` / **`2.8%`** | `0.7364` | `98.836` | `2.872.198` | `118.031` | **`2022: 114 · 2023: 66`** |
+| Split | Periodo (giorni overlap) | Date distinte clip | Clip totali (quota) | `conv_pos` / `hard_neg` / `strat` / `clear` | Alpi (`all` / `pos`) | `valid_frac` media | `pos40_px` | `low_qi_px` mascherati | `clutter_px` mascherati | Anni |
+|---|---|---:|---:|---|---:|---:|---:|---:|---:|---|
+| **`train`** | `2022-05-01 .. 2022-08-22` (`110 gg`) | **`62`** (`223` istanti) | **800 / 800** (`100%`) | `320 / 240 / 160 / 80` | `1.0%` / **`2.5%`** | `0.7294` | `374.493` | `12.520.901` | `541.292` | `2022: 800` |
+| *Embargo 1* | `2022-08-23 .. 2022-08-24` (48 h) | — | — | — | — | — | — | — | — | — |
+| **`validation`** | `2022-08-25 .. 2022-09-11` (`18 gg`) | **`12`** (`63` istanti) | **180 / 180** (`100%`) | `72 / 54 / 36 / 18` | `0.6%` / **`1.4%`** | `0.6961` | `85.228` | `2.804.190` | `124.722` | `2022: 180` |
+| *Embargo 2* | `2022-09-12 .. 2022-09-13` (48 h) | — | — | — | — | — | — | — | — | — |
+| **`test`** | `2022-09-15 .. 2022-09-30` + `2023-09-05 .. 2023-09-10` (`22 gg`) | **`13`** (`9` in 2022 + `4` in 2023) | **180 / 180** (`100%`) | `72 / 54 / 36 / 18` | `1.7%` / **`2.8%`** | `0.7364` | `98.836` | `2.872.198` | `118.031` | **`2022: 114 · 2023: 66`** |
 
-*(Nota: in `validation` + `test` gli anni sono completamente separati dal training; inoltre il `36.7%` del test split appartiene all'anno **2023**, verificando la generalizzazione inter-annuale.)*
+*(Nota sulla concentrazione sinottica: nel `test` 2023 **due sole giornate** concentrano l'**`83,75%`** dei pixel `>= 40 dBZ` (`66` clip su `4` date); nel `test` 2022 **quattro giornate** concentrano il **`94,2%`**. Inoltre, `hard_negative` e `clear_low` sono **strati di scena** e possono contenere piccole sacche locali `>= 40 dBZ` — es. mediana `6–14 px`, max `112 px` nei `hard_negative` dopo max-pooling `3×3` — quindi i falsi allarmi vanno sempre valutati a livello pixel sui soli `ord_1px == 0`.)*
 
 ### 5.3 Confronto quantitativo Prima vs Dopo (diagnostica 10 casi + Validation/Test v1)
 
@@ -285,7 +285,28 @@ L'ispezione visiva di `clutter_map_overview.png` conferma la rimozione pulita de
 | `new_masked_qi020_z35_1px` *(testa sviluppo `>= 35 dBZ`)* | `0.478%` | `0.9195` | `0.0899` | `18.84×` | `4.854.432` |
 | `new_masked_qi020_z40_3px` *(testa toll. parallasse `3×3`)* | `0.559%` | `0.8928` | `0.0717` | `12.82×` | `4.854.432` |
 
-*(Nota: la prevalenza assoluta qui è molto più bassa di `green100` — `0.24%` contro `5.3%` — perché il Dataset v1 include interi box da `1.000 km` e il 60% di clip non convettive/stratiformi/serene. Nonostante ciò, il passaggio dalla formulazione storica a `new_masked_qi020_z40_1px` moltiplica l'`AP` di **`10.7×`** (`0.0049 -> 0.0525`) e il `Lift` di **`3.9×`** (`5.69× -> 22.13×`) con una singola differenza statica di due canali!)*
+*(Nota metodologica: il salto `0.0049 -> 0.0525` mescola tre fattori — mascheratura dei `low-QI`, variazione di soglia `QI` `0.5 -> 0.2` e variazione di prevalenza `0.087% -> 0.237%`. Per isolare l'effetto puro della mascheratura a prevalenza quasi costante va guardata la riga `new_masked_qi050_z40_1px`, dove l'AP passa comunque da `0.0049` a `0.0192` e il `Lift` da `5.69×` a `20.06×`. Con calcolo AP **tie-grouped** esatto — ora implementato in `_fast_auroc_ap` — sul medesimo sub-sampling l'AP BTD complessiva vale `0.0515` contro `0.0525` della prima stima con pareggi ordinati singolarmente.)*
+
+**C) Verifica full-pixel (senza sub-sampling, AP tie-grouped) per periodo e dentro le nubi fredde (`IR_108 < 235 K`, solo diagnostica):**
+
+| Split | Pixel-frame validi (tutti) | `>= 40 dBZ` | Prev. | `AP −IR108` | `AP BTD` | Pixel-frame freddi (`<235 K`) | `>= 40 dBZ` | Prev. | `AP −IR108` | `AP BTD` |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| **`Validation 2022`** | `37.721.715` | `85.228` | `0,226%` | `0,0587` | **`0,0701`** | `456.671` | `21.092` | `4,62%` | `0,1774` | **`0,2072`** |
+| **`Test 2022`** | `24.686.102` | `85.772` | `0,347%` | `0,0296` | **`0,0401`** | `578.134` | `17.663` | `3,06%` | `0,0822` | **`0,1115`** |
+| **`Test 2023`** | `15.221.357` | `13.064` | `0,086%` | **`0,0445`** | `0,0320` | `123.085` | `3.173` | `2,58%` | **`0,1616`** | `0,1070` |
+
+*(Lettura: anche escludendo il facile sfondo sereno con `IR_108 < 235 K`, entrambi i predittori superano nettamente la prevalenza. Nel `2023` (solo `4` giornate), `−IR108` supera `BTD`, segnalando variabilità regime/evento e confermando l'utilità di valutare sempre **sia metriche aggregate sia medie per giornata/evento**.)*
+
+**D) Audit di disponibilità di `soft_target` (`min_coverage = 0.75`, `sigma = 5 km`) sui 1.160 NPZ v1:**
+
+| Split | Validità radar priva di `soft_target` | `>= 40 dBZ` totali | `>= 40 dBZ` senza `soft_target` | `>= 50 dBZ` totali | `>= 50 dBZ` senza `soft_target` |
+|---|---:|---:|---:|---:|---:|
+| **`Train 2022`** | `1,88%` | `374.493` | **`47,0%`** | `82.349` | **`58,7%`** |
+| **`Validation 2022`** | `2,12%` | `85.228` | **`57,4%`** | `21.319` | **`67,0%`** |
+| **`Test 2022`** | `1,93%` | `85.772` | **`22,8%`** | `7.130` | **`41,6%`** |
+| **`Test 2023`** | `1,93%` *(Test totale)* | `13.064` | **`59,6%`** | `3.344` | **`66,7%`** |
+
+*(Azione applicata in `OperaSeviriDataset`: **`valid_mask`** non è più intersecata con la finitezza di `soft_target`, ma coincide con la validità radar piena allineata a `ord_1px != 255`. Per la sola testa smussata `soft_target` è esposta la maschera dedicata **`soft_valid_mask`**, affiancata da **`soft_local`** — smoothstep non smussata su `z_max_dbz` — disponibile sul `100%` di `valid_mask`. Per un futuro Dataset v1.1 è ora parametrizzabile `soft_min_coverage` in `build_clip_opera_targets`.)*
 
 **Esempi visivi verificati dalla galleria v1:**
 - `convective_positive` 2023 (Iberia, `39.2°N, -6.5°E`): [`test_20230908T2100_y384_x0320/f2.png`](file:///E:/Datasets/Deep_convection/processed/opera_seviri_dataset_v1_20261220/gallery/cases/test_20230908T2100_y384_x0320/f2.png) — torri isolate (`IR min = 209.9 K`), target soft nitido (`283 px`), raggio clutter rimosso, parallasse `dy=+2.7 px, dx=+0.9 px`.
@@ -323,15 +344,17 @@ train_ds = OperaSeviriDataset(
     dataset_root=ds_root,
     global_mean=SSL_GLOBAL_MEAN,  # OBBLIGATORIO: scalare unico del pretraining SSL
     global_std=SSL_GLOBAL_STD,    # OBBLIGATORIO: scalare unico del pretraining SSL
-    qi_threshold=0.2,             # 0.5 per ablazione controllata
+    qi_threshold=0.2,             # NB: >0.2 a runtime filtra qi_mean aggregato (emette warning)
 )
 sample = train_ds[0]
-# sample["pixel_values"]:  (16, 7, 224, 224) float32 — input encoder VideoMAE
-# sample["view_geometry"]: (4, 224, 224) float32     — SOLO decoder (mai encoder)
-# sample["valid_mask"]:    (16, 224, 224) bool       — False sui 10 frame senza radar
-# sample["soft_target"]:   (16, 224, 224) float32    — target continuo [0, 1]
-# sample["ord_1px"]:       (16, 224, 224) int64      — {0,1,2,3} o 255 (ignore_index)
-# sample["ord_3px"]:       (16, 224, 224) int64      — {0,1,2,3} o 255 (ignore_index)
+# sample["pixel_values"]:    (16, 7, 224, 224) float32 — input encoder VideoMAE
+# sample["view_geometry"]:   (4, 224, 224) float32     — SOLO decoder (mai encoder)
+# sample["valid_mask"]:      (16, 224, 224) bool       — validità radar piena (== ord_1px != 255)
+# sample["soft_valid_mask"]: (16, 224, 224) bool       — subset dove soft_target è finito
+# sample["soft_target"]:     (16, 224, 224) float32    — indice continuo smussato [0, 1]
+# sample["soft_local"]:      (16, 224, 224) float32    — smoothstep locale su z_max_dbz [0, 1]
+# sample["ord_1px"]:         (16, 224, 224) int64      — {0,1,2,3} o 255 (ignore_index)
+# sample["ord_3px"]:         (16, 224, 224) int64      — {0,1,2,3} o 255 (ignore_index)
 ```
 
 ---
@@ -345,9 +368,10 @@ Questa sezione raccoglie le istruzioni esecutive pronte per il training downstre
 | Sigla | Backbone | Decoder & Skip | Conditioning / Input extra | Scopo scientifico |
 |---|---|---|---|---|
 | **`C0`** | Nessuno (`NoBackbone-RawSub4x4`) | `SubPatch` locale su pixel grezzi 7 ch | `view_geometry` (ablazione con/senza) | Limite puramente locale ad alta risoluzione. |
-| **`C1`** | `VideoMAE-Base Random` | `SubPatchFPN3D` + Skip locale 7 ch | `view_geometry` (solo decoder) | Isola il contributo dell'architettura rispetto al pretraining SSL. |
-| **`Modello A`** *(principale)* | **`VideoMAE-Base SSL`** *(Leonardo `10K`/`131K`)* | `SubPatchFPN3D` + Skip locale 7 ch | `view_geometry` `(4, 224, 224)` (solo decoder) | Modello canonico puro IR/WV → OPERA. |
-| **`Modello B`** *(opzionale)* | `VideoMAE-Base SSL` | `Modello A` + *Late Fusion* | Campi continui RDT full-domain ($D$, `cooling_15m_k`, età/area) con **`Modality Dropout 30–50%`** | Verifica se il contesto termodinamico full-domain RDT aggiunge skill oltre il solo crop 224×224. |
+| **`C1`** | `VideoMAE-Base Random` | `SubPatchFPN3D` (con/senza Skip) | `view_geometry` (solo decoder) | Isola il contributo dell'architettura rispetto al pretraining SSL. |
+| **`Modello A0`** *(probing puro)* | **`VideoMAE-Base SSL`** *(Leonardo `10K`/`131K`)* | `SubPatchFPN3D` **senza** Skip locale raw 7 ch | `view_geometry` `(4, 224, 224)` (solo decoder) | Misura il valore **puro** delle feature del backbone SSL congelato. |
+| **`Modello A1`** *(principale completo)* | **`VideoMAE-Base SSL`** *(Leonardo `10K`/`131K`)* | `SubPatchFPN3D` **+ Skip locale 7 ch** | `view_geometry` `(4, 224, 224)` (solo decoder) | Modello canonico puro IR/WV → OPERA ad alta risoluzione sub-patch. |
+| **`Modello B`** *(opzionale)* | `VideoMAE-Base SSL` | `Modello A1` + *Late Fusion* | Campi continui RDT full-domain ($D$, `cooling_15m_k`, età/area) con **`Modality Dropout 30–50%`** | Verifica se il contesto termodinamico full-domain RDT aggiunge skill oltre il solo crop 224×224. |
 
 ### 6.2 Architettura di dettaglio del `Modello A`
 
@@ -367,19 +391,19 @@ Questa sezione raccoglie le istruzioni esecutive pronte per il training downstre
 
 ### 6.3 Funzione di Loss mascherata (frame radar sincroni reali)
 
-Sia $M_{t,y,x} \in \{0, 1\}$ il tensore `valid_mask` (che vale `0` su tutti i 10 frame SEVIRI privi di radar e su ogni pixel `nodata`, `low-QI`, `clutter`, `anomalous`, `border_undetect`). La loss si calcola **esclusivamente** dove $M = 1$ (e mai con medie sull'intero cubo):
+Sia $M_{t,y,x} \in \{0, 1\}$ il tensore **`valid_mask`** (validità radar piena, allineata a `ord_1px != 255`, che vale `0` sui 10 frame SEVIRI privi di radar e su ogni pixel `nodata`, `low-QI`, `clutter`, `anomalous`, `border_undetect`), e sia $M^{\text{soft}}_{t,y,x} \in \{0, 1\}$ il tensore **`soft_valid_mask`** (sottoinsieme di $M$ dove `soft_target` smussato ha copertura gaussiana sufficiente). Le loss si calcolano **esclusivamente** sulle rispettive maschere valide:
 
-1. **Testa 1 — Masked Soft-BCE + Soft-Dice** ($y = \text{soft\_target}$, $p = \sigma(\text{soft\_logits})$):
-   $$\mathcal{L}_{\text{soft}} = 0.5 \cdot \frac{\sum M \cdot \text{BCE}(p, y)}{\max(\sum M, 1)} + 0.5 \cdot \left(1 - \frac{2 \sum M \cdot p \cdot y + \varepsilon}{\sum M \cdot (p + y) + \varepsilon}\right), \quad \varepsilon = 1.0$$
-2. **Testa 2 — Masked Focal-BCE ordinale** sulle soglie $k \in \{35, 40, 50\}\text{ dBZ}$ (sia su `ord_1px` sia su `ord_3px`, con $\gamma = 2.0$ e `pos_weight` opzionale cappato a `10.0` per stabilità):
+1. **Testa 1 — Masked Soft-BCE + Soft-Dice** ($y = \text{soft\_target}$ su **$M^{\text{soft}}$**, oppure $y = \text{soft\_local}$ su **$M$** per mantenere il `100%` dei picchi $\ge 40\text{ dBZ}$; $p = \sigma(\text{soft\_logits})$):
+   $$\mathcal{L}_{\text{soft}} = 0.5 \cdot \frac{\sum M^{\text{soft}} \cdot \text{BCE}(p, y)}{\max(\sum M^{\text{soft}}, 1)} + 0.5 \cdot \left(1 - \frac{2 \sum M^{\text{soft}} \cdot p \cdot y + \varepsilon}{\sum M^{\text{soft}} \cdot (p + y) + \varepsilon}\right), \quad \varepsilon = 1.0$$
+2. **Testa 2 — Masked Focal-BCE ordinale** su **$M_s = (\text{ord}_s \neq 255)$** (quindi **senza** perdere i picchi privi di `soft_target`) alle soglie $k \in \{35, 40, 50\}\text{ dBZ}$ (con $\gamma = 2.0$ e `pos_weight` opzionale cappato a `10.0`):
    $$\mathcal{L}_{\text{ord},s} = \frac{1}{3} \sum_{k=1}^{3} \frac{\sum M_s \cdot (1 - p_{t,k})^{\gamma} \cdot \text{BCE}(p_{s,k}, y_{s,k})}{\max(\sum M_s, 1)}, \quad s \in \{\text{1px}, \text{3px}\}$$
-   dove $M_s = (\text{ord}_s \neq 255)$ e $y_{s,k} = \mathbb{I}(\text{ord}_s \ge k)$.
-3. **Testa 3 — Masked Huber ausiliaria** ($\delta = 0.1$, solo dove `valid_mask` è `True`):
+   dove $y_{s,k} = \mathbb{I}(\text{ord}_s \ge k)$.
+3. **Testa 3 — Masked Huber ausiliaria** ($\delta = 0.1$, su **$M$** = `valid_mask`):
    $$\mathcal{L}_{\text{reg}} = \frac{\sum M \cdot \text{Huber}_\delta(\hat{z}, z_{\text{norm}})}{\max(\sum M, 1)}$$
 4. **Loss totale:**
    $$\mathcal{L}_{\text{tot}} = 1.0\,\mathcal{L}_{\text{soft}} + 0.6\,\mathcal{L}_{\text{ord,1px}} + 0.4\,\mathcal{L}_{\text{ord,3px}} + 0.25\,\mathcal{L}_{\text{reg}}$$
 
-*(Per confrontare fedelmente `C0`, `C1`, `Modello A` e `Modello B`, mantenere identici `w_*`, `seed`, `batch_size` effettivo e criteri di early stopping su validation.)*
+*(Nota: affiancare o confrontare `soft_target` su `soft_valid_mask` contro `soft_local` su `valid_mask` consente di misurare direttamente l'impatto della selezione del `47–59%` sui picchi intensi.)*
 
 ### 6.4 Ottimizzazione in due stadi e gestione checkpoint
 
@@ -409,11 +433,19 @@ Prima di trarre conclusioni scientifiche (o scalare sul 2024 a 5 minuti):
    - `QI > 0.2` vs `QI > 0.5` (`qi_threshold=0.5` in `OperaSeviriDataset`);
    - con vs senza `view_geometry` nel decoder (quantifica il guadagno sulla parallasse);
    - target `soft` + ordinale vs vecchia Maschera D binaria `50/40`.
-3. **Metriche di decisione (valutate sempre mascherate su `valid_mask == True`):**
-   - **`PR-AUC (AP)`** e **`AUROC`** per `Z >= 35`, `>= 40` e `>= 50 dBZ`;
+3. **Metriche di decisione (valutate sempre mascherate su `valid_mask == True` per ordinali/`z_max` e su `soft_valid_mask == True` per `soft_target`):**
+   - **`PR-AUC (AP)`** tie-grouped e **`AUROC`** per `Z >= 35`, `>= 40` e `>= 50 dBZ`, riportati **sia globali sia condizionati dentro le nubi fredde (`IR_108 < 235 K`)**;
    - **`FSS`** alle scale `5, 15, 25, 45 km`;
-   - **`CSI`** al miglior F1 di validation e **`Brier Skill Score`** (calibrazione probabilistica);
-   - breakdown obbligatorio per regime (`convective_positive`, `hard_negative`, `stratiform_moderate`, `clear_low`), per anno (`2022` vs `2023`) e per area geografica (extra-Alpi vs Alpi).
+   - **`CSI`** al miglior F1 di validation e **`Brier Skill Score`** (calibrazione probabilistica sulle teste ordinali, non su `soft_target` che è un indice continuo);
+   - metriche aggregate **sia per pixel sia mediate per giornata/evento** (per non far dominare 2–4 giornate sinottiche estese), con breakdown per regime (`convective_positive`, `hard_negative`, `stratiform_moderate`, `clear_low`, valutando i falsi allarmi pixel-wise su `ord_1px == 0`), per anno (`2022` vs `2023`) e per area geografica (extra-Alpi vs Alpi).
 4. **Criteri di successo (Go / No-Go):**
-   - **Go al fine-tuning / scalatura 2024:** `Modello A` batte nettamente la baseline zero-shot (`BTD AP@40 = 0.0525`), `C0` (`NoBackbone-RawSub4x4`) e `C1` (`Random`), mostra un calo misurabile in ablazione *single-frame*/*shuffled*, e mantiene bassi falsi positivi sugli **`hard_negative`** (incudini fredde senza convezione attiva).
+   - **Go al fine-tuning / scalatura 2024:** `Modello A0` / `A1` battono nettamente la baseline zero-shot (`BTD AP@40 = 0.0515` tie-grouped), `C0` (`NoBackbone-RawSub4x4`) e `C1` (`Random`), mostrano un calo misurabile in ablazione *single-frame*/*shuffled*, e riducono i falsi positivi sui pixel `ord_1px == 0` dentro le nubi fredde (`IR_108 < 235 K`).
    - **Step successivo naturale (Dataset v2):** una volta superato il Gate 2 su Dataset v1 (800/180/180, cadenza radar 15 min), espandere la pipeline al catalogo esteso **2022–2024** sfruttando la cadenza OPERA a **5 minuti dal 2024** per supervisione densa su tutti i 16 frame.
+
+### 6.6 Estensione Operativa Nowcasting (`t0 + 15 min`, Task 2)
+
+Il probing sincrono sui 6 istanti interni `[0, 3, 6, 9, 12, 15]` (**Task 1**) verifica quanto l'osservazione radar istantanea sia decodificabile dalla sequenza SEVIRI. Il **nowcasting operativo al primo composito futuro (`end_time + 15 min`, Task 2)** è un problema distinto: l'input termina a `t0 = end_time` e il modello deve prevedere sia la persistenza sia la comparsa/decadimento di celle nella scansione successiva (dove una parte dello spostamento è dovuta al moto reale — ~18 km in 15 min a 20 m/s — che il modello **deve** prevedere).
+
+- **Disponibilità verificata dei file futuri H5 sui 1.160 clip v1:** `1.160 / 1.160` (`100%`) presenti su `E:\Datasets\Deep_convection\raw\opera\` (`343` compositi distinti `2.200×1.900`, di cui **`54` alle `00:00` UTC del giorno successivo**: `34` train, `4` val, `6` test 2022, `10` test 2023).
+- **Finestra di acquisizione ODYSSEY:** va da `−10` a `+5 min` rispetto al tempo nominale, quindi il target `end_time + 15 min` copre effettivamente **`[t0 + 5, t0 + 20 min]`**.
+- **Controllo *anti-stuck* offline:** in `build_clip_opera_targets` la guardia `seq_stuck` si attiva solo con `n_t >= 4` frame. Se il target futuro venisse estratto come singolo file H5 isolato, si manterrebbe la mappa climatologica *train-only* ma si perderebbe il controllo temporale *anti-stuck*; conviene quindi passare una breve coda radar storica terminante al target **solo in fase di costruzione label offline** (mai come input del modello).
