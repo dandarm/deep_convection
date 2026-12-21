@@ -6,6 +6,8 @@ import argparse
 import html
 import json
 from pathlib import Path
+import shutil
+import subprocess
 
 import matplotlib
 matplotlib.use("Agg")
@@ -16,6 +18,7 @@ from matplotlib.patches import Patch
 import numpy as np
 import pandas as pd
 from pyproj import CRS, Transformer
+import xarray as xr
 
 from emma_gpm.opera_dataset import (
     OPERA_CELL_M,
@@ -27,6 +30,9 @@ from emma_gpm.opera_dataset import (
     STATUS_LOW_QI_MASKED,
     STATUS_NODATA,
     STATUS_UNDETECT_VALID,
+    intensity_smoothstep,
+    precompute_crop_opera_subgrid,
+    read_opera_h5,
 )
 from emma_gpm.seviri_clips import SeviriZarrClipReader
 
@@ -148,6 +154,49 @@ def render_clutter_overview(dataset_dir: Path, out_png: Path) -> None:
     plt.close(fig)
 
 
+def _load_continuous_postqc_dbzh(
+    rtimes: list[str],
+    opera_root: Path,
+    sub_map: dict,
+    clutter_mask: np.ndarray,
+    *,
+    qi_floor: float = 0.05,
+) -> np.ndarray | None:
+    """Build continuous 3x3 max DBZH (post-clutter, QI > qi_floor, <=75 dBZ) without QI<=0.2 holes."""
+    r0, r1, c0, c1 = sub_map["bounds"]
+    if r1 <= r0 or c1 <= c0:
+        return None
+    crop_h, crop_w = sub_map["crop_shape"]
+    sub_k = sub_map["inside"].shape[2] * sub_map["inside"].shape[3]
+    inside_f = sub_map["inside"].reshape(crop_h, crop_w, sub_k)
+    rr_f = sub_map["rr_rel"].reshape(crop_h, crop_w, sub_k)
+    cc_f = sub_map["cc_rel"].reshape(crop_h, crop_w, sub_k)
+    cm_sub = clutter_mask[r0:r1, c0:c1]
+
+    out = np.full((len(rtimes), crop_h, crop_w), np.nan, dtype=np.float32)
+    for ti, ts in enumerate(rtimes):
+        h5p = opera_root / ts[:4] / ts[4:6] / ts[6:8] / "OPERA" / "COMP" / f"OPERA@{ts}@0@DBZH_QIND.h5"
+        if not h5p.exists():
+            continue
+        fr = read_opera_h5(h5p, bounds=(r0, r1, c0, c1))
+        ok2 = (
+            fr.is_detected
+            & (~fr.is_nodata)
+            & (~cm_sub)
+            & np.isfinite(fr.dbzh)
+            & (fr.dbzh >= -32.0)
+            & (fr.dbzh <= 75.0)
+            & fr.qi_valid
+            & np.isfinite(fr.qi)
+            & (fr.qi > qi_floor)
+        )
+        z2 = np.where(ok2, fr.dbzh, -999.0)
+        z_sub = np.where(inside_f, z2[rr_f, cc_f], -999.0)
+        zmax = z_sub.max(axis=-1)
+        out[ti] = np.where(zmax > -500.0, zmax, np.nan)
+    return out
+
+
 def render_clip_frames(
     row: pd.Series,
     dataset_dir: Path,
@@ -156,6 +205,10 @@ def render_clip_frames(
     clip_out_dir: Path,
     *,
     is_diagnostic: bool,
+    opera_root: Path | None = None,
+    sub_map: dict | None = None,
+    clutter_mask: np.ndarray | None = None,
+    ffmpeg_bin: str | None = None,
 ) -> list[str]:
     clip_out_dir.mkdir(parents=True, exist_ok=True)
     clip = reader.load(
@@ -176,10 +229,13 @@ def render_clip_frames(
         rtimes = [str(x) for x in td["radar_times"]]
         valid = np.asarray(td["valid_mask"], dtype=bool)
         status = np.asarray(td["status"], dtype=np.uint8)
-        soft = np.asarray(td["soft_target"], dtype=np.float32)
         zmax = np.asarray(td["z_max_dbz"], dtype=np.float32)
         legacy_d = np.asarray(td["legacy_mask_d"], dtype=bool) if "legacy_mask_d" in td else None
         raw_z = np.asarray(td["raw_z_center"], dtype=np.float32) if "raw_z_center" in td else None
+
+    cont_dbzh = None
+    if opera_root is not None and sub_map is not None and clutter_mask is not None:
+        cont_dbzh = _load_continuous_postqc_dbzh(rtimes, opera_root, sub_map, clutter_mask, qi_floor=0.05)
 
     frame_names: list[str] = []
     for i, t_s in enumerate(ridx):
@@ -191,12 +247,16 @@ def render_clip_frames(
 
         fig, axes = plt.subplots(1, 4, figsize=(19.2, 5.4), facecolor="#f8fafc")
 
-        c40 = valid[i] & np.isfinite(zmax[i]) & (zmax[i] >= 40.0)
-        soft_show = np.where(valid[i] & np.isfinite(soft[i]) & (soft[i] > 0.05), soft[i], np.nan)
-        soft_hi = valid[i] & np.isfinite(soft[i]) & (soft[i] >= 0.30)
+        v_z = valid[i] & np.isfinite(zmax[i])
+        soft_loc = np.zeros_like(zmax[i], dtype=np.float32)
+        if v_z.any():
+            soft_loc[v_z] = intensity_smoothstep(zmax[i][v_z], low_dbz=35.0, high_dbz=50.0)
+        c40 = v_z & (zmax[i] >= 40.0)
+        soft_show = np.where(v_z & (soft_loc > 0.02), soft_loc, np.nan)
+        soft_hi = v_z & (zmax[i] >= 35.0)
         n_c40 = int(c40.sum())
 
-        # Panel 1 (ALWAYS): IR 10.8 (205-285 K) + optimized radar mask (Soft [35,50] + Z>=40 cyan)
+        # Panel 1 (ALWAYS): IR 10.8 (205-285 K) + full unfragmented local intensity 35-50 dBZ (soft_local)
         ax0 = axes[0]
         ax0.imshow(ir, origin="upper", interpolation="nearest", cmap="gray_r", vmin=205, vmax=285)
         ax0.imshow(soft_show, origin="upper", interpolation="nearest", cmap=SOFT_ALPHA_CMAP, vmin=0.0, vmax=1.0)
@@ -205,7 +265,7 @@ def render_clip_frames(
         cbar0 = fig.colorbar(sm_soft, ax=ax0, fraction=0.044, pad=0.025, ticks=[0.0, 0.25, 0.5, 0.75, 1.0])
         cbar0.ax.set_yticklabels(["≤35", "~40", "42.5", "~45", "≥50"])
         cbar0.ax.tick_params(labelsize=7.5)
-        cbar0.set_label("dBZ eq. (soft 0–1)", fontsize=7.5, labelpad=2)
+        cbar0.set_label("dBZ eq. (soft_local)", fontsize=7.5, labelpad=2)
         if c40.any():
             ax0.contour(c40.astype(float), levels=[0.5], colors=["#00f5d4"], linewidths=1.1)
         ax0.annotate(
@@ -220,7 +280,7 @@ def render_clip_frames(
             color="white", fontsize=7.0, ha="right", va="top",
             bbox=dict(boxstyle="round,pad=0.22", fc="#0f172a", alpha=0.80, ec="#94a3b8", lw=0.6),
         )
-        ttl0 = f"IR 10.8 + Maschera soft 35–50 dBZ\nZ≥40 ({n_c40} px)"
+        ttl0 = f"IR 10.8 + Intensità 35–50 dBZ (piena)\nZ≥40 ({n_c40} px, QI>0.2)"
         if is_diagnostic and legacy_d is not None:
             ttl0 += f" · PRIMA D: {int(legacy_d[i].sum())} px"
         ax0.set_title(ttl0, fontsize=10, fontweight="bold", color="#065f46")
@@ -243,10 +303,15 @@ def render_clip_frames(
         )
         ax1.set_xticks([]); ax1.set_yticks([])
 
-        # Panel 3 (ALWAYS): DBZH (5..75 dBZ) on IR 10.8 (+ dashed lime legacy Mask D on diagnostic cases)
+        # Panel 3 (ALWAYS): Continuous post-clutter DBZH (QI > 0.05, no QI<=0.2 holes) on IR 10.8
         ax2 = axes[2]
         ax2.imshow(ir, origin="upper", interpolation="nearest", cmap="gray_r", vmin=205, vmax=285)
-        z_show = raw_z[i] if (is_diagnostic and raw_z is not None) else np.where(valid[i] & (zmax[i] >= 0), zmax[i], np.nan)
+        if cont_dbzh is not None:
+            z_show = cont_dbzh[i]
+            ttl_z = "Campo continuo DBZH su IR 10.8\n(post-clutter, QI>0.05 · senza buchi)"
+        else:
+            z_show = raw_z[i] if (is_diagnostic and raw_z is not None) else np.where(valid[i] & (zmax[i] >= 0), zmax[i], np.nan)
+            ttl_z = "DBZH valido (3×3) su IR 10.8\n(QI>0.2, post-QC)"
         z_plot = np.where(np.isfinite(z_show) & (z_show >= 5.0), z_show, np.nan)
         im2 = ax2.imshow(z_plot, origin="upper", interpolation="nearest", cmap=DBZH_COLORS, norm=DBZH_NORM, alpha=0.84)
         cbar2 = fig.colorbar(im2, ax=ax2, fraction=0.044, pad=0.025, ticks=[10, 20, 30, 40, 50, 60])
@@ -254,9 +319,8 @@ def render_clip_frames(
         cbar2.set_label("dBZ", fontsize=7.5, labelpad=2)
         if is_diagnostic and legacy_d is not None and legacy_d[i].any():
             ax2.contour(legacy_d[i].astype(float), levels=[0.5], colors=["#00e676"], linewidths=1.1, linestyles="--")
-        ttl_z = "Radar grezzo DBZH su IR 10.8\n(senza filtro QI/clutter)" if is_diagnostic else "DBZH valido (3×3) su IR 10.8\n(QI>0.2, post-QC)"
         if is_diagnostic and legacy_d is not None:
-            ttl_z = "DBZH grezzo su IR 10.8\n(senza filtro) + tratteggio Maschera D"
+            ttl_z = "Campo continuo DBZH (QI>0.05)\n+ tratteggio Maschera D (PRIMA)"
         ax2.set_title(ttl_z, fontsize=10, fontweight="bold", color="#0f172a")
         ax2.set_xticks([]); ax2.set_yticks([])
 
@@ -266,7 +330,7 @@ def render_clip_frames(
         n_lqi = int((status[i] == STATUS_LOW_QI_MASKED).sum())
         n_clu = int((status[i] == STATUS_CLUTTER_MASKED).sum())
         n_det = int((status[i] == STATUS_DETECTED_VALID).sum())
-        ax3.set_title(f"Validità tri-stato + QC\nval={n_det:,} · lowQI={n_lqi:,} · clut={n_clu:,}", fontsize=10, fontweight="bold", color="#0f172a")
+        ax3.set_title(f"Validità tri-stato + taglio QI≤0.2\nval={n_det:,} · lowQI={n_lqi:,} · clut={n_clu:,}", fontsize=10, fontweight="bold", color="#0f172a")
         ax3.set_xticks([]); ax3.set_yticks([])
 
         cid = str(row["clip_id"])
@@ -281,12 +345,12 @@ def render_clip_frames(
         handles = [
             Patch(fc="#e2e8f0", ec="#94a3b8", label="undetect (valido=0)"),
             Patch(fc="#059669", label="detected QI>0.2 (valido)"),
-            Patch(fc="#f59e0b", label="low-QI (mascherato)"),
+            Patch(fc="#f59e0b", label="low-QI ≤0.2 (mascherato)"),
             Patch(fc="#dc2626", label="clutter (mascherato)"),
             Patch(fc="#a855f7", label="anomalo >75 dBZ"),
             Patch(fc="#334155", label="nodata"),
-            Line2D([0], [0], color="#00f5d4", lw=1.8, label="Z≥40 dBZ (ottim.)"),
-            Line2D([0], [0], color="#fde047", lw=1.4, label="soft≥0.30"),
+            Line2D([0], [0], color="#00f5d4", lw=1.8, label="Z≥40 dBZ (QI>0.2)"),
+            Line2D([0], [0], color="#fde047", lw=1.4, label="Z≥35 dBZ (QI>0.2)"),
         ]
         if is_diagnostic and legacy_d is not None:
             handles.append(Line2D([0], [0], color="#00e676", lw=1.6, ls="--", label="Maschera D (PRIMA)"))
@@ -305,6 +369,30 @@ def render_clip_frames(
         fig.savefig(clip_out_dir / fname, dpi=125)
         plt.close(fig)
         frame_names.append(fname)
+
+    if ffmpeg_bin is not None and len(frame_names) >= 2:
+        subprocess.run(
+            [
+                ffmpeg_bin,
+                "-y",
+                "-loglevel",
+                "error",
+                "-framerate",
+                "2",
+                "-i",
+                str(clip_out_dir / "f%d.png"),
+                "-vf",
+                "pad=ceil(iw/2)*2:ceil(ih/2)*2",
+                "-c:v",
+                "libx264",
+                "-pix_fmt",
+                "yuv420p",
+                "-movflags",
+                "+faststart",
+                str(clip_out_dir / "video.mp4"),
+            ],
+            check=False,
+        )
 
     return frame_names
 
@@ -428,7 +516,7 @@ def write_gallery_html(
 <header>
   <h1>OPERA–SEVIRI Dataset v1 · Galleria di Verifica (Prima vs Dopo + Nuovi Esempi)</h1>
   <p>Validità tri-stato (QI &gt; 0.2, undetect valido, low-QI mascherato) · QC clutter climatologico train-only · Target Soft [35, 50] dBZ · Geometria di parallasse analitica MSG 9.5°E (non applicata alle immagini)</p>
-  <p style="margin-top:4px;font-size:12.5px;color:#94a3b8;">Layout identico su tutte le 34 clip (ordinate per superficie Z≥40 dBZ decrescente): (1) IR 10.8 µm (205–285 K) + Maschera soft 35–50 dBZ (giallo→rosso, tacche in dBZ eq.) e Z≥40 (ciano); freccia parallasse ingrandita ×4 · (2) WV 6.2 − IR 10.8 (−25..+3 K) + contorni Z≥40 (ciano) e soft≥0.30 (giallo) · (3) DBZH su IR 10.8 (nei casi diagnostici: grezzo + tratteggio verde Maschera D PRIMA) · (4) Validità tri-stato + QC.</p>
+  <p style="margin-top:4px;font-size:12.5px;color:#94a3b8;">Layout identico su tutte le 34 clip (ordinate per superficie Z≥40 dBZ decrescente): (1) IR 10.8 µm + Intensità locale piena 35–50 dBZ (soft_local senza buchi di copertura gaussiana) e Z≥40 (ciano) · (2) WV 6.2 − IR 10.8 (−25..+3 K) + contorni Z≥40 (ciano) e Z≥35 (giallo) · (3) Campo continuo DBZH post-clutter (QI &gt; 0.05, senza buchi QI≤0.2) su IR 10.8 · (4) Validità tri-stato + dove cade il taglio QI≤0.2.</p>
 </header>
 <main>
   <div class="kpis">
@@ -447,6 +535,7 @@ def write_gallery_html(
       <input id="f-slider" type="range" min="0" max="5" value="2" style="width:200px">
       <button id="next-f">Frame →</button>
       <span id="f-lbl" style="font-size:13px;color:#334155;">Frame 3/6</span>
+      <a id="mp4-link" href="#" target="_blank" style="border:1px solid #cbd5e1;background:#f8fafc;color:#0f172a;padding:5px 10px;border-radius:6px;text-decoration:none;font-size:12.5px;">Apri video MP4</a>
       <span id="v-meta" style="margin-left:auto;font-size:12.5px;color:#475569;"></span>
     </div>
   </div>
@@ -491,12 +580,14 @@ const vMeta = document.getElementById('v-meta');
 const fSlider = document.getElementById('f-slider');
 const fLbl = document.getElementById('f-lbl');
 const playBtn = document.getElementById('play-btn');
+const mp4Link = document.getElementById('mp4-link');
 
 function show() {{
   const c = CASES[cur];
   if (!c) return;
   fr = Math.max(0, Math.min(c.frames.length - 1, fr));
   vImg.src = c.dir + '/' + c.frames[fr];
+  if (mp4Link) mp4Link.href = c.dir + '/video.mp4';
   vTitle.textContent = c.title;
   vMeta.textContent = c.meta;
   fSlider.max = c.frames.length - 1;
@@ -568,6 +659,26 @@ def main() -> None:
         }
     with np.load(ddir / "view_geometry.npz") as g:
         geom_4ch = np.asarray(g["geom_4ch"], dtype=np.float32)
+        x_wl = np.asarray(g["x_wl"], dtype=np.float64)
+        y_nu = np.asarray(g["y_nu"], dtype=np.float64)
+    with np.load(ddir / "clutter_map_train_only.npz") as cd:
+        clutter_mask = np.asarray(cd["clutter_mask"], dtype=bool)
+    proto_path = ddir / "protocol.json"
+    opera_root = Path(json.loads(proto_path.read_text(encoding="utf-8"))["opera_root"]) if proto_path.exists() else Path(r"E:\Datasets\Deep_convection\raw\opera")
+    sample_zarr = next(args.seviri_root.glob("2022/*.zarr"))
+    with xr.open_zarr(sample_zarr, consolidated=True) as z0:
+        seviri_wkt = str(z0.attrs["projection_wkt"])
+    ffmpeg_bin = shutil.which("ffmpeg")
+    subgrid_cache: dict[tuple[int, int], dict] = {}
+
+    def _get_submap(row: pd.Series) -> dict:
+        y0, x0 = int(row["y_nu0"]), int(row["x_wl0"])
+        key = (y0, x0)
+        sm = subgrid_cache.get(key)
+        if sm is None:
+            sm = precompute_crop_opera_subgrid(x_wl[x0 : x0 + 224], y_nu[y0 : y0 + 224], seviri_wkt, subgrid=3, halo_px=6)
+            subgrid_cache[key] = sm
+        return sm
 
     print("[Gallery] Rendering clutter_map_overview.png...", flush=True)
     render_clutter_overview(ddir, gdir / "clutter_map_overview.png")
@@ -592,7 +703,11 @@ def main() -> None:
         print(f"[Gallery] Rendering {len(diag_df)} Before/After diagnostic cases...", flush=True)
         for _, row in diag_df.iterrows():
             rel_dir = f"cases/{row['clip_id']}"
-            fnames = render_clip_frames(row, ddir, reader, geom_4ch, gdir / rel_dir, is_diagnostic=True)
+            fnames = render_clip_frames(
+                row, ddir, reader, geom_4ch, gdir / rel_dir,
+                is_diagnostic=True, opera_root=opera_root, sub_map=_get_submap(row),
+                clutter_mask=clutter_mask, ffmpeg_bin=ffmpeg_bin,
+            )
             pos40_tot = int(row["new_pos40_px"])
             area_km2 = _area_km2(row, pos40_tot)
             cases_meta.append(
@@ -620,7 +735,11 @@ def main() -> None:
             print(f"[Gallery] Rendering {len(new_df)} new Dataset v1 Val/Test examples...", flush=True)
             for _, row in new_df.iterrows():
                 rel_dir = f"cases/{row['clip_id']}"
-                fnames = render_clip_frames(row, ddir, reader, geom_4ch, gdir / rel_dir, is_diagnostic=False)
+                fnames = render_clip_frames(
+                    row, ddir, reader, geom_4ch, gdir / rel_dir,
+                    is_diagnostic=False, opera_root=opera_root, sub_map=_get_submap(row),
+                    clutter_mask=clutter_mask, ffmpeg_bin=ffmpeg_bin,
+                )
                 reg = str(row["regime"])
                 pos40_tot = int(row["pos40_px"])
                 cold_f = float(row["cold_frac"])
