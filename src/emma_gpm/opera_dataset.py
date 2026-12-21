@@ -698,6 +698,7 @@ def build_clip_opera_targets(
     status_out = np.full((n_t, crop_h, crop_w), STATUS_NODATA, dtype=np.uint8)
     soft_out = np.full((n_t, crop_h, crop_w), np.nan, dtype=np.float16)
     z_max_out = np.full((n_t, crop_h, crop_w), np.nan, dtype=np.float16)
+    z_mean_out = np.full((n_t, crop_h, crop_w), np.nan, dtype=np.float16)
     z_p90_out = np.full((n_t, crop_h, crop_w), np.nan, dtype=np.float16)
     qi_mean_out = np.zeros((n_t, crop_h, crop_w), dtype=np.float16)
     ord_1px = np.full((n_t, crop_h, crop_w), 255, dtype=np.uint8)
@@ -758,12 +759,17 @@ def build_clip_opera_targets(
         # Valid cells without soft coverage fall back to NaN valid exclusion
         soft_out[t] = soft_arr.astype(np.float16)
 
-        # Reflectivity max & p90 on valid sub-pixels (-32 dBZ sentinel for pure undetect)
+        # Reflectivity max, clipped-positive footprint mean (0..75 dBZ), & p90 on valid sub-pixels
         z_sub_val = np.where(sub_is_det, sub_z, np.where(sub_is_und, -32.0, np.nan))
         z_fill_max = np.where(np.isfinite(z_sub_val), z_sub_val, -999.0)
         zmax = z_fill_max.max(axis=-1)
         zmax_arr = np.where(cell_v & (zmax > -500.0), zmax, np.nan).astype(np.float32)
         z_max_out[t] = zmax_arr.astype(np.float16)
+
+        z_pos_sub = np.where(sub_is_det & np.isfinite(sub_z), np.clip(sub_z, 0.0, 75.0), 0.0)
+        v_cnt_f = np.maximum(sub_is_v.sum(axis=-1), 1).astype(np.float32)
+        zmean_arr = np.where(cell_v, z_pos_sub.sum(axis=-1) / v_cnt_f, np.nan).astype(np.float32)
+        z_mean_out[t] = zmean_arr.astype(np.float16)
 
         # Fast approximate p90 on sorted valid subpixels (K=9 -> index int(0.9*(count-1)))
         z_sort = np.sort(np.where(np.isfinite(z_sub_val), z_sub_val, 999.0), axis=-1)
@@ -810,6 +816,7 @@ def build_clip_opera_targets(
         "status": status_out,
         "soft_target": soft_out,
         "z_max_dbz": z_max_out,
+        "z_mean_dbz": z_mean_out,
         "z_p90_dbz": z_p90_out,
         "qi_mean": qi_mean_out,
         "ord_1px": ord_1px,

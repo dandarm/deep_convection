@@ -251,6 +251,8 @@ def test_build_clip_opera_targets_preloaded_matches_file_slicing(tmp_path):
 
     out_file = build_clip_opera_targets(paths, sub_map)
     out_ram = build_clip_opera_targets(paths, sub_map, preloaded_full_frames=full_frames)
+    assert "z_mean_dbz" in out_file
+    assert np.all(out_file["z_mean_dbz"][0] >= 0.0)
     for k in out_file:
         assert np.array_equal(out_file[k], out_ram[k], equal_nan=True), f"Mismatch in {k}"
 
