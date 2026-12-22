@@ -1,40 +1,61 @@
 <!doctype html>
 <html lang="it"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>OPERA · Riflettività nativa</title>
+<title>SEVIRI · 224 × 224</title>
 <style>
 *{box-sizing:border-box}body{margin:0 auto;padding:24px;max-width:1800px;background:#0b111b;color:#eff4fa;font:15px/1.45 system-ui}
-header,nav,footer,.row{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+header,nav,.row{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
 header,.row{justify-content:space-between}h1{font-size:clamp(20px,2vw,32px);letter-spacing:-.04em;margin:0}
-small,footer,p{color:#afbed1}small{font-size:13px}nav{margin:18px 0}
+small,p{color:#afbed1}small{font-size:13px}nav{margin:18px 0}
 button,select,a{font:inherit;color:inherit;background:#1a293c;border:1px solid #35445a;border-radius:7px;padding:7px 12px;cursor:pointer;text-decoration:none}
 button:hover,a:hover{background:#324861}select{max-width:100%}button.active{background:#8ee4d4;color:#082022}
 #steps{display:flex;gap:5px;flex-wrap:wrap}#steps button:last-child{border-color:#f6bf68}
 main{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px;margin:17px 0}
 article{background:#131e2d;border-radius:12px;padding:12px;min-width:0}
+article .row{flex-wrap:nowrap;white-space:nowrap;gap:4px}
+@media(max-width:1180px){article .row{flex-direction:column;align-items:flex-start}}
 img{display:block;width:100%;image-rendering:pixelated;cursor:zoom-in}
-.map{position:relative;margin:12px auto;width:fit-content;max-width:100%;overflow:hidden}
-.map img{width:auto;max-width:100%;max-height:max(340px,calc(100vh - 345px))}
+.map{position:relative;margin:12px auto;width:min(100%,max(320px,calc(100vh - 385px)));aspect-ratio:1;overflow:hidden}
+.map img{width:100%;height:100%}
+#steps button{padding:6px 8px;font-size:13px}
+#steps{margin-bottom:12px}
+dialog img{min-width:min(76vh,85vw)}
 .mark{position:absolute;display:none;pointer-events:none;width:15px;height:15px;border:1px solid white;box-shadow:0 0 0 1px #111;border-radius:50%;transform:translate(-50%,-50%)}
 .bar{height:9px;border-radius:3px;margin:10px 0 3px}.ticks{position:relative;height:22px;font:12px monospace;color:#c9d6e7}
 .ticks span{position:absolute;transform:translateX(-50%)}.ticks span:first-child{transform:none}.ticks span:last-child{transform:translateX(-100%)}
-i{display:inline-block;width:14px;height:14px;border:1px solid #657187;margin-right:5px;vertical-align:-2px}
 #meta{color:#93ded3}dialog{background:#131e2d;color:white;border:1px solid #465769;border-radius:12px;max-width:95vw}
 dialog img{max-height:80vh;width:auto;max-width:88vw;cursor:zoom-out;margin:auto}dialog::backdrop{background:#000c}
 @media(max-width:900px){main{grid-template-columns:1fr}body{padding:12px}}
 </style>
-<header><h1>OPERA · Riflettività nativa</h1><a href="../gallery/index.html">Galleria v1 ↗</a></header>
+<header><h1>SEVIRI · 224 × 224</h1><a href="../gallery/index.html">Galleria v1 ↗</a></header>
 <nav><button id="prev" aria-label="Caso precedente">←</button><select id="cases" aria-label="Caso"></select><button id="next" aria-label="Caso successivo">→</button><span id="meta"></span></nav>
-<nav><button id="play">▶ Riproduci</button><div id="steps"></div><button id="switch">Mostra WV − IR</button></nav>
+<nav><button id="play">▶ Riproduci</button><select id="channel" aria-label="Canale SEVIRI"></select>
+<select id="mode" aria-label="Campi radar"><option value="target" selected>Training · massimo e media (0–65 dBZ)</option><option value="raw">Radar grezzo e QI</option></select><small id="counter"></small></nav>
+<div id="steps"></div>
 <main></main>
-<footer><span><i style="background:#cbd4dd"></i>Eco non rilevato</span><span><i style="background:#0f141e"></i>Dato assente o QI non disponibile</span><span>Griglia OPERA · 2 km · orari UTC</span></footer>
-<p>DBZH del composito H5 decodificata senza filtro QI, rimozione del clutter o smoothing aggiuntivo. La scala è continua e satura agli estremi. Il QI è mostrato separatamente. SEVIRI è riportato sulla griglia radar per vicino più prossimo, senza correzione di parallasse. Le aree scure esterne al ritaglio satellitare sono prive di immagine SEVIRI.</p>
+<p>MaxZ è la riflettività massima lungo la colonna verticale in ogni punto radar. I due campi di training sintetizzano questi massimi nello spazio orizzontale, all’interno di ciascun pixel SEVIRI.</p>
+<p id="info"></p>
 <p>Gli ultimi due passaggi condividono la stessa immagine satellitare. A +15 min cambia solo il radar, con finestra di acquisizione da +5 a +20 min rispetto all’ultimo slot SEVIRI. Clic sull’immagine per ingrandire · ← → per i tempi · ↑ ↓ per i casi.</p>
 <dialog><div class="row"><b></b><button>Chiudi ×</button></div><img alt="Ingrandimento"><div class="scale"></div></dialog>
 <script>
-const [cases,scales]=__DATA__;
+const [cases,scales,channels,differences]=__DATA__;
 const $=s=>document.querySelector(s), sel=$('#cases'), dlg=$('dialog');
-let k=0,t=2,channel='ir',timer=null;
-const names={ir:'SEVIRI · IR 10.8 K',btd:'SEVIRI · WV 6.2 − IR 10.8 K',dbz:'OPERA · DBZH (dBZ)',qi:'OPERA · QIND'};
+let k=0,t=6,timer=null;
+const names={dbz:'MaxZ verticale · dBZ',qi:'QIND',max:'Massimo spaziale · dBZ',mean:'Media spaziale · dBZ'};
+function band(key){
+ const [type,wavelength]=key.split('_');
+ return type+' '+(Number(wavelength)/10).toFixed(1);
+}
+for(const [label,keys] of [['Canali SEVIRI',channels],['Differenze di temperatura',Object.keys(differences)]]){
+ const group=document.createElement('optgroup');
+ group.label=label;
+ for(const key of keys){
+  const pair=differences[key];
+  names[key]=(pair?band(pair[0])+' − '+band(pair[1]):band(key))+' · K';
+  group.append(new Option(names[key],key));
+ }
+ $('#channel').append(group);
+}
+$('#channel').value='IR_108';
 cases.forEach((c,i)=>sel.add(new Option((i+1)+' / '+cases.length+' · '+c.id,i)));
 function scale(key){
  const [v,c]=scales[key],pos=x=>100*(x-v[0])/(v.at(-1)-v[0])+'%';
@@ -55,29 +76,43 @@ function show(){
  const c=cases[k];sel.selectedIndex=k;
  $('#meta').textContent=c.regime+' · '+c.lat+'° N · '+Math.abs(c.lon)+'° '+(c.lon<0?'O':'E');
  $('#steps').replaceChildren();
- c.times.forEach((date,i)=>{const b=document.createElement('button');b.textContent=date.slice(-5)+(i===6?' (+15 min)':'');b.className=i===t?'active':'';b.onclick=()=>{stop();t=i;show()};$('#steps').append(b)});
- [channel,'dbz','qi'].forEach((key,i)=>{
-  const a=panels[i],j=i?t:Math.min(t,5),img=a.querySelector('img');
+ c.times.forEach((date,i)=>{const b=document.createElement('button');b.textContent=date.slice(-5)+(i===16?' (+15 min)':i===15?' · t₀':'');b.className=i===t?'active':'';b.onclick=()=>{stop();t=i;show()};$('#steps').append(b)});
+ const raw=$('#mode').value==='raw';
+ $('#counter').textContent=t===16?'Radar futuro · SEVIRI fermo a t₀':'Input '+(t+1)+' / 16 · passo 5 min';
+ $('#info').innerHTML=raw
+  ? 'Il radar grezzo al centro del pixel conserva i dBZ negativi. Il grigio chiaro indica eco non rilevato. Il nero indica dato assente o QI indisponibile.'
+  : '<b>Blu scuro</b> · 0 dBZ, inclusi echi negativi e assenza di eco valida. <b>Nero</b> · Dato escluso dalla loss. I target sono in dBZ prima della normalizzazione. '
+    + '<b>Massimo spaziale</b> · Il valore più alto fra i campioni validi di una griglia 3×3 interna al singolo pixel SEVIRI. '
+    + '<b>Media spaziale</b> · Somma dei valori in dBZ limitati a 0–75, divisa per il numero di campioni validi. Un punto osservato senza eco vale zero. I punti esclusi non entrano nel calcolo. '
+    + 'Sono necessari almeno 5 punti validi su 9, con QI > 0,05 per gli echi rilevati e controllo del clutter. Entrambi i campi sono limitati a 0–65 dBZ. '
+    + 'La media attenua i picchi isolati senza usare i pixel SEVIRI vicini o un filtro gaussiano.';
+ const radar=t===16?6:Math.floor(t/3);
+ [$('#channel').value,...(raw?['dbz','qi']:['max','mean'])].forEach((key,i)=>{
+  const a=panels[i],j=i?radar:Math.min(t,15),img=a.querySelector('img');
   a.querySelector('b').textContent=names[key];
-  a.querySelector('small').textContent=c.times[j]+' UTC';
-  img.alt=names[key];img.src=c.id+'/'+key+j+'.png';
-  a.querySelector('.scale').innerHTML=scale(key);
+  const timeIndex=i?(radar===6?16:3*radar):j;
+  a.querySelector('small').textContent=c.times[timeIndex]+' UTC';
+  img.alt=names[key];
+  const src=c.id+'/'+(i && !raw?'train_':'')+key+'_'+j+'.png';
+  if(img.getAttribute('src')!==src)img.src=src;
+  a.querySelector('.scale').innerHTML=scale(i?(raw?key:'target'):(differences[key]?key:'ir'));
  });
- location.replace('#'+cases[k].id+'/'+t);
+ location.replace('#'+c.id+'/t'+t);
 }
 function stop(){clearInterval(timer);timer=null;$('#play').textContent='▶ Riproduci'}
 function move(n){stop();k=(k+n+cases.length)%cases.length;show()}
 sel.onchange=()=>{stop();k=sel.selectedIndex;show()};
 $('#next').onclick=()=>move(1);$('#prev').onclick=()=>move(-1);
-$('#switch').onclick=()=>{channel=channel==='ir'?'btd':'ir';$('#switch').textContent=channel==='ir'?'Mostra WV − IR':'Mostra IR 10.8';show()};
-$('#play').onclick=()=>{if(timer)return stop();$('#play').textContent='Ⅱ Pausa';timer=setInterval(()=>{t=(t+1)%7;show()},950)};
+$('#channel').onchange=$('#mode').onchange=show;
+$('#play').onclick=()=>{if(timer)return stop();$('#play').textContent='Ⅱ Pausa';timer=setInterval(()=>{t=(t+1)%17;show()},400)};
 document.onkeydown=e=>{
- if(dlg.open||e.target===sel)return;
+ if(dlg.open||e.target.tagName==='SELECT')return;
  if(e.key.startsWith('Arrow')){e.preventDefault();stop();
- if(['ArrowLeft','ArrowRight'].includes(e.key)){t=(t+(e.key==='ArrowRight'?1:6))%7;show()}
+ if(['ArrowLeft','ArrowRight'].includes(e.key)){t=(t+(e.key==='ArrowRight'?1:16))%17;show()}
  else move(e.key==='ArrowDown'?1:-1)}
 };
 const [id,frame]=location.hash.slice(1).split('/');
-k=Math.max(0,cases.findIndex(c=>c.id===id));if(/^[0-6]$/.test(frame))t=Number(frame);
+k=Math.max(0,cases.findIndex(c=>c.id===id));if(/^[0-6]$/.test(frame)) t=frame==='6'?16:Number(frame)*3;
+if(/^t([0-9]|1[0-6])$/.test(frame))t=Number(frame.slice(1));
 show();
 </script></html>
